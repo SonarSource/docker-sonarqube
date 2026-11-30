@@ -1645,8 +1645,18 @@ def main(argv: list[str] | None = None) -> int:
         print(compose_text)
         return 0
 
+    # An absolute --out is trusted as-is (same as --custom-ca-dir); a relative one is canonicalized
+    # and refused if it climbs, via '..' or a symlink, out of the directory the generator was
+    # invoked from. This stops a relative --out mangled by an LLM agent from writing or deleting
+    # files elsewhere on disk.
+    resolved_out = os.path.realpath(out)
+    cwd = os.path.realpath(os.getcwd())
+    if not os.path.isabs(out) and resolved_out != cwd and not resolved_out.startswith(cwd + os.sep):
+        print(f"error: --out '{out}' must stay inside the current directory ({cwd})", file=sys.stderr)
+        return 1
+
     try:
-        return write_bundle(args, Path(out), compose_text, sonar_properties, {**docs, **kit})
+        return write_bundle(args, Path(resolved_out), compose_text, sonar_properties, {**docs, **kit})
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
