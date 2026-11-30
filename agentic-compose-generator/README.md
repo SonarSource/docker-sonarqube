@@ -386,6 +386,9 @@ The generator writes nothing and exits with an error in these cases:
 - with `--edition none --tls on`, `openssl` is missing from the host that runs the generator;
 - regenerating would overwrite a file you edited, or certificates that no longer match your
   options, and `--force` isn't set; see [Upgrading and regenerating](#upgrading-and-regenerating);
+- a bundle file the generator reads, writes or removes (`.env`, `.generator-manifest.json`, a file
+  the manifest lists, or a certificate under `tls/`) resolves outside the bundle directory: through
+  `..`, an absolute path or a symlink;
 - the output directory can't be written to.
 
 Database credentials may contain any character: the generator quotes them.
