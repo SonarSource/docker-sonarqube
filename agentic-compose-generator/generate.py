@@ -1609,6 +1609,14 @@ INPUTS_SCHEMA = {
 }
 
 
+def _is_within(path: str, base: str) -> bool:
+    """True when canonical ``path`` is ``base`` or below it (works for a root ``base`` such as '/')."""
+    try:
+        return os.path.commonpath([base, path]) == base
+    except ValueError:  # e.g. different drives on Windows
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
 
@@ -1651,7 +1659,7 @@ def main(argv: list[str] | None = None) -> int:
     # files elsewhere on disk.
     resolved_out = os.path.realpath(out)
     cwd = os.path.realpath(os.getcwd())
-    if not os.path.isabs(out) and resolved_out != cwd and not resolved_out.startswith(cwd + os.sep):
+    if not os.path.isabs(out) and not _is_within(resolved_out, cwd):
         print(f"error: --out '{out}' must stay inside the current directory ({cwd})", file=sys.stderr)
         return 1
 
