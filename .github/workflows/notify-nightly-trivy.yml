@@ -40,7 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
         run: |
-          python3 .github/workflows/scripts/compare-nightly-trivy.py --repository "$GITHUB_REPOSITORY" --run-id "$RUN_ID"
+          jq -n '{text: "Test of the nightly Trivy notifier for SONAR-33555, please ignore.", findings: {}}' > trivy-notification.json
           echo "message=$(jq -c '.text' trivy-notification.json)" >> "$GITHUB_OUTPUT"
       - name: Retain notification candidate
         if: steps.compare.outputs.message != '""'
