@@ -545,12 +545,71 @@ jobs:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: 'load-config,build-commercial-editions,build-community-build,test-commercial-editions,test-community-build,trivy-scan-commercial-editions,trivy-scan-community-build,gcp-build-staging-app,gcp-build-staging-search'
 
+  # Stable <version>-master-<edition> tags for the Helm chart CI; jobs above keep using the per-run tags.
+  promote-master-tags:
+    needs: [load-config, tag-suffix, qa-validator]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.qa-validator.outputs.SUCCESS == 'true'
+    name: Promote master tags
+    runs-on: github-ubuntu-latest-s
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      # A re-run of an older master run must not move the tags back.
+      - name: Check for a newer successful master run
+        id: newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          read -r workflow_id created_at < <(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq '"\(.workflow_id) \(.created_at)"')
+          count=$(gh api -X GET "repos/${REPO}/actions/workflows/${workflow_id}/runs" \
+            -f branch=master -f event=push -f status=success -f created=">${created_at}" -F per_page=100 \
+            --jq "[.workflow_runs[] | select(.id != ${RUN_ID})] | length")
+          echo "Newer successful master push runs: ${count}"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+
+      - id: secrets
+        if: steps.newer.outputs.count == '0'
+        name: Retrieve secrets from Vault
+        uses: SonarSource/vault-action-wrapper@v3
+        with:
+          secrets: |
+            development/kv/data/docker/sonardockerrw username | docker_username;
+            development/kv/data/docker/sonardockerrw access_token_rwd | docker_password;
+
+      - name: Login to Docker Hub
+        if: steps.newer.outputs.count == '0'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ fromJSON(steps.secrets.outputs.vault).docker_username }}
+          password: ${{ fromJSON(steps.secrets.outputs.vault).docker_password }}
+
+      - name: Point the master tags at this run's images
+        if: steps.newer.outputs.count == '0'
+        env:
+          IMAGE: ${{ needs.load-config.outputs.staging_image }}
+          CURRENT_VERSION: ${{ needs.load-config.outputs.current_version }}
+          COMMUNITY_BUILD_VERSION: ${{ needs.load-config.outputs.community_build_version }}
+          SUFFIX: ${{ needs.tag-suffix.outputs.value }}
+        run: |
+          promote() {
+            echo "${IMAGE}:$1-${SUFFIX}-$2 -> ${IMAGE}:$1-master-$2"
+            docker buildx imagetools create --tag "${IMAGE}:$1-master-$2" "${IMAGE}:$1-${SUFFIX}-$2"
+          }
+          for edition in developer enterprise datacenter-app datacenter-search; do
+            promote "${CURRENT_VERSION}" "${edition}"
+          done
+          promote "${COMMUNITY_BUILD_VERSION}" community
+
   notify-slack-on-failure:
     name: Notify on Failure
-    needs: [ qa-validator ]
+    needs: [ qa-validator, promote-master-tags ]
     if: >-
       always() &&
-      (needs.qa-validator.result == 'failure') &&
+      (needs.qa-validator.result == 'failure' || needs.promote-master-tags.result == 'failure') &&
       github.event_name != 'pull_request' &&
       github.event_name != 'pull_request_review' &&
       (github.ref_name == github.event.repository.default_branch ||
