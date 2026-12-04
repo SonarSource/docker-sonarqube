@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-[![CI - Build and Test](https://github.com/SonarSource/docker-sonarqube/actions/workflows/push_and_pr.yml/badge.svg)](https://github.com/SonarSource/docker-sonarqube/actions/workflows/push_and_pr.yml) [![Quality Gate Status](https://next.sonarqube.com/sonarqube/api/project_badges/measure?project=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5&metric=alert_status&token=sqb_352337cc82cd0ba5dd1026de82ff553dd511afc2)](https://next.sonarqube.com/sonarqube/dashboard?id=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5)
+[![CI - Build and Test](https://github.com/SonarSource/docker-sonarqube/actions/workflows/push_and_pr.yml/badge.svg)](https://github.com/SonarSource/docker-sonarqube/actions/workflows/push_and_pr.yml) [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5) [![AI Code Assurance](https://sonarcloud.io/api/project_badges/ai_code_assurance?project=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5)](https://sonarcloud.io/summary/new_code?id=SonarSource_docker-sonarqube_AYcnOvlJTpBOcQuGEdI5)
 [![Docker pulls](https://img.shields.io/docker/pulls/library/sonarqube)](https://hub.docker.com/_/sonarqube)
 [![GitHub stars](https://img.shields.io/github/stars/SonarSource/docker-sonarqube?style=flat)](https://github.com/SonarSource/docker-sonarqube)
 [![License](https://img.shields.io/badge/license-LGPL--3.0-blue)](#license)
