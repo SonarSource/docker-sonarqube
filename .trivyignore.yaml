@@ -62,6 +62,20 @@ vulnerabilities:
       build still ships the affected version. Tracked in SONAR-33618; remove once the base image
       ships the fixed package.
     expired_at: 2026-12-11
+  - id: CVE-2026-107493
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image used by the 2026-12-04 build still ships the affected version.
+      Tracked in SONAR-33691; remove once the base image ships the fixed package.
+    expired_at: 2026-12-18
+  - id: CVE-2026-107496
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image used by the 2026-12-04 build still ships the affected version.
+      Tracked in SONAR-33691; remove once the base image ships the fixed package.
+    expired_at: 2026-12-18
   - id: CVE-2026-113351
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
@@ -94,6 +108,13 @@ vulnerabilities:
       build still ships the affected version. Tracked in SONAR-33618; remove once the base image
       ships the fixed package.
     expired_at: 2026-12-11
+  - id: CVE-2026-121482
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image used by the 2026-12-04 build still ships the affected version.
+      Tracked in SONAR-33691; remove once the base image ships the fixed package.
+    expired_at: 2026-12-18
   - id: CVE-2026-124317
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
@@ -166,6 +187,13 @@ vulnerabilities:
       by the 2026-11-27 build still ships the affected version. Tracked in SONAR-33618; remove
       once the base image ships the fixed package.
     expired_at: 2026-12-11
+  - id: CVE-2026-76642
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image used by the 2026-12-04 build still ships the affected version.
+      Tracked in SONAR-33691; remove once the base image ships the fixed package.
+    expired_at: 2026-12-18
   - id: CVE-2026-77214
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
@@ -174,6 +202,13 @@ vulnerabilities:
       build still ships the affected version. Tracked in SONAR-33618; remove once the base image
       ships the fixed package.
     expired_at: 2026-12-11
+  - id: CVE-2026-84786
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image used by the 2026-12-04 build still ships the affected version.
+      Tracked in SONAR-33691; remove once the base image ships the fixed package.
+    expired_at: 2026-12-18
   - id: CVE-2026-90803
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
