@@ -210,3 +210,38 @@ vulnerabilities:
       version was published after the 2026.5.6 images were built and comes with the next
       image rebuild. Tracked in SONAR-33591.
     expired_at: 2026-12-10
+  - id: CVE-2026-76642
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (util-linux 2.39.3-9ubuntu6.7) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
+    expired_at: 2026-12-14
+  - id: CVE-2026-84786
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (openssl 3.0.13-0ubuntu3.18) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
+    expired_at: 2026-12-14
+  - id: CVE-2026-107493
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (openssl 3.0.13-0ubuntu3.18) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
+    expired_at: 2026-12-14
+  - id: CVE-2026-107496
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (openssl 3.0.13-0ubuntu3.18) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
+    expired_at: 2026-12-14
+  - id: CVE-2026-121482
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (openssl 3.0.13-0ubuntu3.18) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
+    expired_at: 2026-12-14
