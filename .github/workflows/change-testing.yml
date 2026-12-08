@@ -143,7 +143,10 @@ jobs:
             and ${{ steps.context.outputs.head }} listed in the data.
         run: |
           python3 "$EXECUTOR" prompt --agent planner --data context.json --request "$REQUEST"
-          sudo install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "/home/$AGENT_USER/.codex"
+          # Same layout codex-action creates for unprivileged-user, plus our permission profile: the proxy
+          # (runner user) writes its server-info file here, and codex-action locks it down afterwards.
+          sudo install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "/home/$AGENT_USER/.codex"
+          sudo install -m 666 /dev/null "/home/$AGENT_USER/.codex/$GITHUB_RUN_ID.json"
           sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 600 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
       - name: Plan
