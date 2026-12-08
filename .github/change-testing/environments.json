@@ -3,7 +3,8 @@
     ".github",
     ".trivyignore",
     ".trivyignore.yaml",
-    "release.md"
+    "release.md",
+    ".gitignore"
   ],
   "excluded_commits": {
     "fe984988ea098d60ad5badae6953e050b53daaaf": "security hardening, out of scope on a public repository"
@@ -38,10 +39,11 @@
   },
   "limits": {
     "max_actions_per_round": 10,
-    "max_context_bytes": 900000,
+    "max_context_bytes": 300000,
     "max_diff_bytes_per_commit": 60000,
-    "max_output_bytes": 20000,
-    "startup_timeout_seconds": 600
+    "max_output_bytes": 8000,
+    "startup_timeout_seconds": 600,
+    "max_prompt_data_bytes": 300000
   },
   "generator_path_options": [
     "--custom-ca-dir",

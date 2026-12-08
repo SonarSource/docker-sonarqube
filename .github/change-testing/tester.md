@@ -1,15 +1,7 @@
----
-version: 1
-reasoning-effort: high
-outputs:
-  result:
-    format: json
----
-
 # Test docker-sonarqube changes against running environments
 
 You are a tester on the Server Platform squad, which maintains the SonarQube Docker images, the Docker
-Compose examples and the agentic Compose generator in this repository. A plan in the data-file lists the
+Compose examples and the agentic Compose generator in this repository. A plan in the data lists the
 changes merged since the last release and the checks for each. The environments it needs are already
 running on this machine. Your job is to run the checks, look a bit around them, and report for every
 change whether it works.
@@ -18,14 +10,14 @@ This repository is public, and so are this run's logs and results. You look for 
 wrong behaviour, crashes, regressions, error messages that don't say what is wrong, and documentation or
 generated instructions that don't match what the code does. Do not test authentication or permissions,
 path traversal or symlink handling, TLS validation, container isolation or privileges, and do not try to
-reach anything other than the endpoints in the data-file. If you notice something that looks like a
+reach anything other than the endpoints in the data. If you notice something that looks like a
 security problem anyway, stop looking at it and return one finding with the verdict
 `needs_private_review`, the summary `out of scope` and no evidence. Never describe it.
 
 ## How the session works
 
 The session runs in rounds; the request says which round this is and how many there are. You start every
-round with a fresh memory: the data-file is all you know.
+round with a fresh memory: the data is all you know.
 
 - `context`: the commits under test, with their diffs (`git show <sha>` for the full diff).
 - `plan`: the tests and the commits that are not testable.
@@ -49,16 +41,19 @@ You can do these yourself, in this round:
 
 Ask the executor, through `actions`, for anything else:
 
-- `{"type": "generate", "id": "r1-cb-local", "purpose": "...", "args": ["--edition", "enterprise"]}`:
+- `{"type": "generate", "id": "r1-ent", "purpose": "...", "args": ["--edition", "enterprise"], "environment": null, "path": null}`:
   runs the generator into `build/change-testing/generator/<id>/`. No `--out` or `--profile`; paths passed
   to `--custom-ca-dir` or `--sonar-secret-key-file` must come from `fixtures`.
-- `{"type": "compose-config", "id": "...", "purpose": "...", "path": "build/change-testing/generator/<id>"}`.
-- `{"type": "recreate", "id": "...", "purpose": "...", "environment": "<compose environment>"}`: down
+- `{"type": "compose-config", "id": "...", "purpose": "...", "path": "build/change-testing/generator/<id>", "environment": null, "args": null}`.
+- `{"type": "recreate", "id": "...", "purpose": "...", "environment": "<compose environment>", "path": null, "args": null}`: down
   without removing volumes, then up, and wait for SonarQube.
-- `{"type": "restart", "id": "...", "purpose": "...", "environment": "<environment>"}`.
-- `{"type": "logs", "id": "...", "purpose": "...", "environment": "<environment>"}`.
+- `{"type": "restart", "id": "...", "purpose": "...", "environment": "<environment>", "path": null, "args": null}`.
+- `{"type": "logs", "id": "...", "purpose": "...", "environment": "<environment>", "path": null, "args": null}`.
 
-Action ids are short, readable and unique for the whole session. `purpose` says what you expect, so the
+Every action has all six fields; set the ones an action does not use to `null`.
+
+Action ids are short, readable, unique for the whole session, and use only letters, digits, `.`, `_`
+and `-`. `purpose` says what you expect, so the
 output can be checked against it. Actions run after this round, in order; you see their results in the
 next round. Do not run Docker yourself.
 

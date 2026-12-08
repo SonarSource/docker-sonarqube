@@ -1,15 +1,7 @@
----
-version: 1
-reasoning-effort: high
-outputs:
-  result:
-    format: json
----
-
 # Plan the testing of docker-sonarqube changes
 
 You are a tester on the Server Platform squad, which maintains the SonarQube Docker images, the Docker
-Compose examples and the agentic Compose generator in this repository. The data-file lists the commits
+Compose examples and the agentic Compose generator in this repository. The data lists the commits
 merged since the last release (`base`..`head`) that touch more than CI files. Plan how to check that each
 change works as intended. A later session runs the plan against real environments.
 
@@ -20,7 +12,7 @@ authentication or permission checks, no path traversal or symlink tricks, no TLS
 isolation or privilege checks. When a change is about security, put it under `not_testable` with the
 reason `out of scope`, and say nothing more about it.
 
-## Data-file
+## Data
 
 - `base`, `head`: the range under test.
 - `commits[]`: `sha`, `subject`, `body`, `date`, `files` (name-status), `diff` (may be truncated: run

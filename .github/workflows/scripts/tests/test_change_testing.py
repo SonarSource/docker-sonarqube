@@ -1,4 +1,4 @@
-"""The trusted boundary of the Deva change-testing workflow: what is collected and what the model may ask for."""
+"""The trusted boundary of the change-testing workflow: what is collected and what the model may ask for."""
 import importlib.util
 import json
 import subprocess
@@ -6,13 +6,12 @@ from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location(
-    "change_testing", Path(__file__).parents[1] / "deva-change-testing.py"
-)
+HARNESS = Path(__file__).parents[3] / "change-testing"
+spec = importlib.util.spec_from_file_location("change_testing", Path(__file__).parents[1] / "change-testing.py")
 ct = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ct)
 
-CATALOG = ct.load_catalog(Path(__file__).parents[4] / ".github/deva/change-testing-environments.json")
+CATALOG = ct.load_catalog(HARNESS / "environments.json")
 
 
 def commit(repo, path, text, message):
@@ -157,3 +156,71 @@ def test_latest_finding_per_commit_wins():
     first = {"findings": [{"commit": "a", "verdict": "pass", "summary": ""}]}
     last = {"findings": [{"commit": "a", "verdict": "bug", "summary": ""}]}
     assert ct.final_findings([first, last])["a"]["verdict"] == "bug"
+
+
+def test_the_executor_reads_its_own_copy_not_the_models(repo):
+    ct.export("context.json", {"commits": [{"sha": "a" * 40}]})
+    (repo / ct.WORK / "context.json").write_text('{"commits": [{"sha": "' + "b" * 40 + '"}]}')
+    assert ct.read_json("context.json")["commits"][0]["sha"] == "a" * 40
+
+
+def test_output_schemas_match_the_catalog():
+    plan = json.loads((HARNESS / "plan.schema.json").read_text())
+    round_ = json.loads((HARNESS / "round.schema.json").read_text())
+    test_item = plan["properties"]["tests"]["items"]
+    assert test_item["properties"]["environments"]["items"]["enum"] == sorted(CATALOG["environments"])
+    action = round_["properties"]["actions"]["items"]
+    assert action["properties"]["type"]["enum"] == sorted(CATALOG["actions"])
+    finding = round_["properties"]["findings"]["items"]
+    assert finding["properties"]["verdict"]["enum"] == list(ct.VERDICTS)
+
+    def strict(node):  # what OpenAI structured outputs require
+        if node.get("type") == "object":
+            assert node["additionalProperties"] is False
+            assert sorted(node["required"]) == sorted(node["properties"])
+            for child in node["properties"].values():
+                strict(child)
+        if "items" in node:
+            strict(node["items"])
+    strict(plan)
+    strict(round_)
+
+
+def test_actions_with_null_fields_from_the_schema_are_validated(repo):
+    state = {"started": ["community-build"]}
+    ct.validate_round(round_result({"id": "l", "type": "logs", "purpose": "", "environment": "community-build",
+                                    "path": None, "args": None}), context_of(), CATALOG, state)
+    for action in ({"id": "g", "type": "generate", "environment": None, "path": None, "args": None},
+                   {"id": "c", "type": "compose-config", "environment": None, "path": None, "args": None},
+                   {"id": "r", "type": "restart", "environment": None, "path": None, "args": None}):
+        with pytest.raises(ct.PlanError):
+            ct.validate_round(round_result(action), context_of(), CATALOG, state)
+
+
+def test_prompt_puts_the_rules_first_and_marks_the_data_untrusted(repo, monkeypatch):
+    monkeypatch.setattr(ct, "HARNESS", HARNESS)
+    small = ct.build_prompt("tester", "Round 1 of 3.", "round-1.json", {"x": 1}, 1000)
+    assert small.index("# Rules for every change-testing session") < small.index("# Test docker-sonarqube")
+    assert "untrusted" in small and '"x": 1' in small and "build/change-testing/round-1.json" in small
+    large = ct.build_prompt("planner", "Plan.", "context.json", {"x": "y" * 2000}, 1000)
+    assert "too large" in large and "yyyy" not in large
+
+
+def test_snapshot_keeps_the_compose_files_the_model_could_edit_later(repo, monkeypatch):
+    monkeypatch.setattr(ct, "CATALOG", HARNESS / "environments.json")
+    compose = repo / "example-compose-files/sq-with-postgres/docker-compose.yml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {sonarqube: {image: sonarqube}}\n")
+    ct.cmd_snapshot(None)
+    compose.write_text("services: {sonarqube: {image: evil, privileged: true}}\n")
+    args = ct.compose_args("compose-sq-with-postgres", CATALOG)
+    snapshot = Path(args[args.index("-f") + 1])
+    assert "evil" not in snapshot.read_text()
+
+
+def test_commands_built_from_model_input_run_as_the_agent_user(monkeypatch):
+    monkeypatch.setattr(ct, "AGENT_USER", "codex-agent")
+    command, env = ct.as_agent(["python3", "generate.py"])
+    assert command[:5] == ["sudo", "-n", "-u", "codex-agent", "-H"]
+    assert "env" in command and "-i" in command and command[-2:] == ["python3", "generate.py"]
+    assert env is None
