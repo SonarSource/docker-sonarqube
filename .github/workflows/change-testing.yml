@@ -77,6 +77,7 @@ jobs:
         id: context
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           # The PR run tests the range the ticket names: the last release on master has no non-CI change yet.
           BASE: ${{ inputs.base || (github.event_name == 'pull_request' && '26.11.0.134175') || '' }}
         run: |
@@ -132,13 +133,17 @@ jobs:
       - name: Build and pull the images
         env:
           BASE: ${{ steps.context.outputs.base }}
+          ALPINE: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
         run: |
           trap 'docker logout' EXIT
           docker build -t local/sonarqube:community-build community-build
           if git cat-file -e "$BASE:community-build/Dockerfile" 2>/dev/null; then
             git archive "$BASE:community-build" | docker build -t local/sonarqube:community-build-base -
           fi
-          for image in postgres:15 postgres:16 postgres:17 postgres:18 alpine:latest; do docker pull -q "$image"; done
+          for image in postgres:15 postgres:16 postgres:17 postgres:18; do docker pull -q "$image"; done
+          # The documented procedures run "alpine": pin it, so they run against the same image every time.
+          docker pull -q "$ALPINE"
+          docker tag "$ALPINE" alpine:latest
 
       - name: Write the prompt
         id: prompt
@@ -188,6 +193,14 @@ jobs:
         run: |
           sudo pkill -KILL -u "$AGENT_USER" || true
           if [ -f "$RUNNER_TEMP/action-server.pid" ]; then kill "$(cat "$RUNNER_TEMP/action-server.pid")" || true; fi
+          # From here on, only the runner user can change build/: the steps below never see paths the agent controls.
+          sudo chown -R runner:runner build
+          chmod -R g-w build
+          if [ -n "$(find build -type l)" ]; then
+            echo "::error::the agent left symlinks in build/; they are removed and not followed:"
+            find build -type l -print -delete
+            exit 1
+          fi
 
       - name: Report
         if: always() && steps.context.outcome == 'success'
@@ -218,16 +231,20 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: change-testing-${{ github.run_id }}-${{ github.run_attempt }}
+          # The full action log and the server log hold the agent's purposes and every output; the session keeps
+          # actions-summary.jsonl instead.
           path: |
             build/session/
             !build/session/history/
+            !build/session/actions.jsonl
+            !build/session/action-server.log
           if-no-files-found: ignore
           retention-days: 30
 
-      # Read by the next run: when areas were tested and which bugs were already reported. PR runs do not
-      # save it, so a branch cannot shape what master tests.
+      # Read by the next run: when areas were tested and which bugs were already reported. Only the default
+      # branch saves it and only its artifacts are read, so another branch cannot shape what master tests.
       - name: Save the history
-        if: always() && github.event_name != 'pull_request' && steps.verify.outcome == 'success' && hashFiles('build/session/history/history.json') != ''
+        if: always() && github.ref_name == github.event.repository.default_branch && steps.verify.outcome == 'success' && hashFiles('build/session/history/history.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: change-testing-history

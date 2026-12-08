@@ -1,12 +1,14 @@
 """The trusted boundary of the change-testing workflow: what is collected, what the agent may ask for, and
 what is published."""
 import importlib.util
+import io
 import json
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -507,3 +509,132 @@ def test_history_is_downloaded_without_sending_the_token_to_the_blob_store(monke
     monkeypatch.setattr(ct.urllib.request, "urlopen", urlopen)
     assert ct.download_artifact("o/r", "secret-token", 7) == b"zip"
     assert sent == ["https://blob.example/x"]
+
+
+# ---- review of the session's trust boundary -----------------------------------------------------
+
+def test_agent_files_are_never_read_through_a_link_or_outside_work(repo):
+    (repo / "secret.json").write_text('{"token": "runner-only"}')
+    out = repo / ct.WORK / "out"
+    out.mkdir(parents=True)
+    (out / "report.json").symlink_to(repo / "secret.json")
+    with pytest.raises(ValueError, match="link or outside"):
+        ct.read_agent_file(out / "report.json")
+    with pytest.raises(ValueError, match="link or outside"):
+        ct.read_agent_file(repo / "secret.json")
+    (out / "real.json").write_text("{}")
+    assert ct.read_agent_file(out / "real.json") == b"{}"
+
+
+def test_a_planted_symlink_is_replaced_not_followed(repo):
+    target = repo / "executor.py"
+    target.write_text("trusted")
+    (repo / ct.WORK).mkdir(parents=True)
+    (repo / ct.CREDENTIALS).symlink_to(target)
+    ct.make_password_pool(1)
+    ct.take_password("community-build-1")
+    ct.save_credentials()
+    assert target.read_text() == "trusted"
+    assert not (repo / ct.CREDENTIALS).is_symlink()
+
+
+def test_keep_refuses_a_symlinked_report(repo):
+    (repo / "secret.json").write_text('{"summary": "runner-only"}')
+    out = repo / ct.WORK / "out"
+    out.mkdir(parents=True)
+    (out / "report.json").symlink_to(repo / "secret.json")
+    (repo / "state").mkdir()
+    ct.cmd_keep(type("Args", (), {"result": str(out / "report.json")})())
+    assert not (repo / "state/report-raw.json").exists()
+
+
+def test_the_report_keeps_the_schema_keys_and_types_only():
+    raw = {"summary": "s", "extra": "leaked", "changes": [
+        {"commit": "abc1234", "verdict": "ok", "note": "leaked", "scenarios": ["x", {"kind": "upgrade", "x": 1}]}],
+        "bugs": [{"title": "t", "evidence": "one string", "steps_to_reproduce": [1, {"x": 2}], "rank": "1"}, "bad"],
+        "set_aside_for_private_review": -3}
+    cleaned = ct.clean_report(raw)
+    assert "extra" not in cleaned
+    assert "note" not in cleaned["changes"][0]
+    assert cleaned["changes"][0]["scenarios"] == [{"kind": "upgrade", "description": "", "could_fail_because": "",
+                                                   "actions": [], "result": ""}]
+    assert cleaned["bugs"][0]["evidence"] == ["one string"]
+    assert cleaned["bugs"][0]["steps_to_reproduce"] == ["1"]
+    assert cleaned["bugs"][0]["rank"] == 99
+    assert len(cleaned["bugs"]) == 1
+    assert cleaned["set_aside_for_private_review"] == 0
+    assert ct.clean_report("not a report")["changes"] == []
+
+
+def test_history_is_read_only_from_the_default_branch(monkeypatch):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("history.json", json.dumps({"runs": [{"date": "master"}]}))
+    artifacts = [{"id": 1, "expired": False, "workflow_run": {"head_branch": "feature"}},
+                 {"id": 2, "expired": False, "workflow_run": {"head_branch": "master"}}]
+    monkeypatch.setattr(ct, "github_api", lambda *_: {"artifacts": artifacts})
+    fetched = []
+    history = ct.load_history("o/r", "t", fetch_zip=lambda a: fetched.append(a["id"]) or archive.getvalue(), branch="master")
+    assert fetched == [2]
+    assert history["runs"][0]["date"] == "master"
+    assert ct.load_history("o/r", "t", branch="") == {"runs": []}
+
+
+def test_a_start_in_progress_counts_once(executor, monkeypatch):
+    seen = {}
+
+    def up(instance):
+        seen["pending"] = dict(executor.pending)
+        return subprocess.CompletedProcess([], 1, "", "no room")
+    monkeypatch.setattr(ct.Instance, "up", up)
+    action = {"id": "s1", "type": "start", "environment": "community-build"}
+    assert executor.submit(action)["status"] == "queued"
+    executor.run(action)
+    assert seen["pending"] == {}
+    assert executor.pending == {}
+
+
+def test_a_seed_retry_never_changes_the_password_twice(repo, monkeypatch):
+    ct.make_password_pool(1)
+    calls, failures = [], ["/api/projects/create"]
+
+    def api(port, path, auth=None, data=None):
+        calls.append(path)
+        if path in failures:
+            failures.remove(path)
+            raise urllib.error.URLError("timeout")
+        return "{}"
+    monkeypatch.setattr(ct, "api", api)
+    instance = ct.Instance(CATALOG, {"id": "community-build-1", "environment": "community-build", "version": "head",
+                                     "params": {}, "port": 10000})
+    with pytest.raises(urllib.error.URLError):
+        ct.secure_and_seed(instance, CATALOG)
+    ct.secure_and_seed(instance, CATALOG)
+    assert calls == ["/api/users/change_password", "/api/projects/create", "/api/projects/create"]
+    assert instance.data["seed"] == {"project": "ct-seed"}
+
+
+def test_read_only_actions_answer_at_once(executor, monkeypatch):
+    monkeypatch.setattr(executor, "dispatch", lambda action: ("ok", f"ran {action['type']}", {}))
+    server = ct.make_server(executor, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    instance = started(executor)
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/actions", method="POST",
+                                         data=json.dumps({"id": "v1", "type": "volumes", "instance": instance}).encode())
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["output"] == "ran volumes"
+    finally:
+        server.shutdown()
+
+
+def test_teardown_keeps_a_public_action_summary_without_purposes_or_outputs(repo, monkeypatch):
+    monkeypatch.setattr(ct, "docker", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    (repo / "state").mkdir()
+    ct.ACTIONS_LOG.write_text(json.dumps({"id": "a1", "type": "logs", "status": "ok", "purpose": "secret-purpose",
+                                          "output": "secret-output"}) + "\n")
+    ct.cmd_teardown(None)
+    summary = (repo / "state/actions-summary.jsonl").read_text()
+    assert "secret" not in summary
+    assert '"id": "a1"' in summary

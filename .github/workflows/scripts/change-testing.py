@@ -56,6 +56,7 @@ PLACEHOLDER = re.compile(r"<[a-z][a-z0-9-]*>")
 TICKET = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
 LOG_SIGNAL = re.compile(r"\b(ERROR|WARN)\b")
 NEUTRAL_REASON = "out of scope for this workflow"
+READ_ONLY_ACTIONS = ("logs", "volumes")
 
 
 class PlanError(Exception):
@@ -96,6 +97,26 @@ def write_json(path, value):
     return path
 
 
+def read_agent_file(path, limit=2_000_000):
+    """Read a file the agent can write to, as the runner user: never through a symlink, never outside WORK."""
+    path = Path(path)
+    root = WORK.resolve()
+    if path.is_symlink() or root not in path.resolve().parents:
+        raise ValueError(f"{path} is a link or outside {WORK}")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as source:
+        return source.read(limit + 1)[:limit]
+
+
+def write_atomic(path, text):
+    """Write a file in a directory the agent can write to: a symlink planted there is replaced, never followed."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
 def read_json(name):
     return json.loads((TRUSTED / name).read_text())
 
@@ -103,7 +124,8 @@ def read_json(name):
 def export(name, value):
     """Keep the trusted copy and give the model its own; returns the workspace path."""
     write_json(TRUSTED / name, value)
-    return write_json(WORK / name, value)
+    write_atomic(WORK / name, json.dumps(value, indent=2) + "\n")
+    return WORK / name
 
 
 def now():
@@ -247,13 +269,14 @@ def download_artifact(repository, token, artifact_id):
         return response.read()
 
 
-def load_history(repository, token, fetch_zip=None):
-    """The history artifact of the last run that saved one; empty when there is none or it cannot be read."""
-    if not repository or not token:
+def load_history(repository, token, fetch_zip=None, branch=""):
+    """The history artifact the default branch saved last; empty when there is none or it cannot be read. Only
+    the default branch saves it, and only its artifacts are read, so another branch cannot shape what it tests."""
+    if not repository or not token or not branch:
         return {"runs": []}
     try:
-        artifacts = [a for a in github_api(repository, token, "/actions/artifacts?name=change-testing-history&per_page=5")
-                     ["artifacts"] if not a.get("expired")]
+        artifacts = [a for a in github_api(repository, token, "/actions/artifacts?name=change-testing-history&per_page=20")
+                     ["artifacts"] if not a.get("expired") and (a.get("workflow_run") or {}).get("head_branch") == branch]
         if not artifacts:
             return {"runs": []}
         archive = (fetch_zip or (lambda a: download_artifact(repository, token, a["id"])))(artifacts[0])
@@ -272,7 +295,8 @@ def cmd_collect(args):
     else:
         base, reason = resolve_base(catalog, args.head, branch)
     context = collect(catalog, base, args.head)
-    history = load_history(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""))
+    history = load_history(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""),
+                           branch=os.environ.get("DEFAULT_BRANCH", ""))
     context["base_reason"] = reason
     context["mode"] = "changes" if context["commits"] else "regression"
     context["regression_areas"] = [] if context["commits"] else pick_regression_areas(
@@ -444,9 +468,8 @@ def take_password(instance):
 def save_credentials():
     """The agent user reads this through the workspace's shared group; it is never uploaded."""
     stored = json.loads(SECRETS.read_text()) if SECRETS.exists() else {"assigned": {}}
-    CREDENTIALS.parent.mkdir(parents=True, exist_ok=True)
-    CREDENTIALS.write_text(json.dumps({n: {"login": "admin", "password": p} for n, p in stored["assigned"].items()},
-                                      indent=2))
+    write_atomic(CREDENTIALS, json.dumps({n: {"login": "admin", "password": p} for n, p in stored["assigned"].items()},
+                                         indent=2))
 
 
 def load_state():
@@ -561,11 +584,13 @@ class Instance:
 def secure_and_seed(instance, catalog):
     """A fresh instance gets a throwaway admin password and a seed project, so persistence and upgrade
     checks have data to look for from the start."""
-    if not instance.data.get("seed"):
-        password = take_password(instance.id)
+    password = take_password(instance.id)
+    if not instance.data.get("password_set"):
         api(instance.port, "/api/users/change_password", auth="admin:admin",
             data=f"login=admin&previousPassword=admin&password={password}".encode())
+        instance.data["password_set"] = True
         save_credentials()
+    if not instance.data.get("seed"):
         seed = catalog["seed"]
         api(instance.port, "/api/projects/create", auth=f"admin:{password}",
             data=f"project={seed['project']}&name={seed['name'].replace(' ', '+')}".encode())
@@ -677,6 +702,7 @@ class Executor:
         self.seen = {entry["id"] for entry in self.log_entries()}
         self.pending = {}  # queued starts, counted against the limits until they run
         self.lock = threading.Lock()
+        self.log_lock = threading.Lock()
 
     @staticmethod
     def log_entries():
@@ -685,9 +711,10 @@ class Executor:
         return [json.loads(line) for line in ACTIONS_LOG.read_text().splitlines() if line.strip()]
 
     def record(self, entry):
-        ACTIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with ACTIONS_LOG.open("a") as out:
-            out.write(json.dumps(entry) + "\n")
+        with self.log_lock:
+            ACTIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with ACTIONS_LOG.open("a") as out:
+                out.write(json.dumps(entry) + "\n")
 
     def instance(self, instance_id):
         data = self.state["instances"].get(instance_id) if isinstance(instance_id, str) else None
@@ -720,8 +747,7 @@ class Executor:
             action["params"] = check_params(env, action.get("params"))
             running = [i["environment"] for i in self.state["instances"].values() if not i.get("stopped")]
             running += list(self.pending.values())  # queued starts count before they run
-            starts = sum(1 for e in self.log_entries() if e.get("type") == "start" and e.get("status") != "rejected")
-            if starts + len(self.pending) >= limits["max_starts"]:
+            if self.state["next"] - 1 + len(self.pending) >= limits["max_starts"]:
                 raise PlanError(f"the session is limited to {limits['max_starts']} starts")
             if len(running) >= limits["max_running_instances"]:
                 raise PlanError(f"at most {limits['max_running_instances']} instances can run at once: stop one first")
@@ -769,7 +795,7 @@ class Executor:
                 self.pending[action["id"]] = action["environment"]
             return {"id": action["id"], "type": action["type"], "requested_at": now(), "status": "queued"}
 
-    def run(self, action):
+    def run(self, action, read_only=False):
         started = now()
         try:
             status, output, extra = self.dispatch(action)
@@ -780,7 +806,8 @@ class Executor:
         finally:
             with self.lock:
                 self.pending.pop(action["id"], None)
-        save_state(self.state)
+        if not read_only:  # read-only actions run beside the worker and change nothing to save
+            save_state(self.state)
         # The newest lines matter most in a log: keep the end when the output is too long.
         text, _ = truncate(output, self.catalog["limits"]["max_output_bytes"], keep="end")
         entry = {"id": action["id"], "type": action["type"], "purpose": str(action.get("purpose", ""))[:300],
@@ -792,12 +819,15 @@ class Executor:
     def dispatch(self, action):
         kind, catalog = action["type"], self.catalog
         if kind == "start":
-            number = self.state["next"]
-            self.state["next"] += 1
+            with self.lock:
+                number = self.state["next"]
+                self.state["next"] += 1
             data = {"id": f"{action['environment']}-{number}", "environment": action["environment"],
                     "version": action["version"], "params": action["params"],
                     "port": catalog["first_instance_port"] + 100 * (number - 1), "started_at": now()}
-            self.state["instances"][data["id"]] = data
+            with self.lock:
+                self.state["instances"][data["id"]] = data
+                self.pending.pop(action["id"], None)
             instance = Instance(catalog, data)
             save_state(self.state)
             result = instance.up()
@@ -857,8 +887,9 @@ class Executor:
         raise PlanError(f"unknown action {kind!r}")
 
     def instances(self):
-        return [{k: v for k, v in data.items()} | {"url": f"http://127.0.0.1:{data['port']}"}
-                for data in self.state["instances"].values()]
+        with self.lock:
+            snapshot = [dict(data) for data in self.state["instances"].values()]
+        return [data | {"url": f"http://127.0.0.1:{data['port']}"} for data in snapshot]
 
 
 # ---- the action server --------------------------------------------------------------------------
@@ -906,6 +937,10 @@ def make_server(executor, port):
             entry = executor.submit(action)
             if entry["status"] == "rejected":
                 return self.reply(400, entry)
+            if action["type"] in READ_ONLY_ACTIONS:
+                # Diagnosis must not wait behind a start that hangs: run it now.
+                results[action["id"]] = executor.run(action, read_only=True)
+                return self.reply(200, results[action["id"]])
             results[action["id"]] = entry
             jobs.put(action)
             return self.reply(202, entry)
@@ -976,6 +1011,52 @@ def active_minutes(actions):
         return None
     first, last = (datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ") for t in (min(times), max(times)))
     return round((last - first).total_seconds() / 60, 1)
+
+
+TEXT_LIMIT = 2000
+
+
+def text_of(value):
+    return str(value)[:TEXT_LIMIT] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+
+def texts_of(value):
+    """A list of strings: a lone string stays one item, anything else is dropped."""
+    if isinstance(value, str):
+        value = [value]
+    return [text_of(v) for v in value if isinstance(v, (str, int, float))][:50] if isinstance(value, list) else []
+
+
+SCENARIO_FIELDS = {"kind": text_of, "description": text_of, "could_fail_because": text_of, "actions": texts_of,
+                   "result": text_of}
+CHANGE_FIELDS = {"commit": text_of, "area": text_of, "change": text_of, "verdict": text_of, "coverage": text_of}
+BUG_FIELDS = {"id": text_of, "title": text_of, "commit": text_of, "severity": text_of, "regression": text_of,
+              "steps_to_reproduce": texts_of, "expected": text_of, "actual": text_of, "evidence": texts_of,
+              "root_cause": text_of}
+
+
+def known_fields(entry, fields):
+    return {key: convert(entry.get(key)) for key, convert in fields.items()}
+
+
+def clean_report(raw):
+    """Rebuild the report from the schema's keys and types only: the file on disk may have been written by the
+    agent directly, so nothing else from it is published."""
+    raw = raw if isinstance(raw, dict) else {}
+
+    def entries(key):
+        return [e for e in raw.get(key, []) if isinstance(e, dict)] if isinstance(raw.get(key), list) else []
+    changes = [known_fields(c, CHANGE_FIELDS) | {
+        "scenarios": [known_fields(s, SCENARIO_FIELDS) for s in c.get("scenarios", []) if isinstance(s, dict)]
+        if isinstance(c.get("scenarios"), list) else []} for c in entries("changes")]
+    bugs = [known_fields(b, BUG_FIELDS) | {"rank": b["rank"] if isinstance(b.get("rank"), int) else 99}
+            for b in entries("bugs")]
+    set_aside = raw.get("set_aside_for_private_review")
+    return {"summary": text_of(raw.get("summary", "")), "started_at": text_of(raw.get("started_at", "")),
+            "finished_at": text_of(raw.get("finished_at", "")), "changes": changes, "bugs": bugs,
+            "set_aside_for_private_review": set_aside if isinstance(set_aside, int) and set_aside >= 0 else 0,
+            "leads_for_next_time": texts_of(raw.get("leads_for_next_time")),
+            "limitations": texts_of(raw.get("limitations"))}
 
 
 def review_report(report, context, catalog, actions):
@@ -1066,10 +1147,10 @@ def render_summary(report, context, failure=None):
 
 def cmd_keep(args):
     """Copy the model's report out of the workspace before anything reads it."""
-    source = Path(args.result)
-    if source.is_file():
-        target = TRUSTED / "report-raw.json"
-        target.write_bytes(source.read_bytes())
+    try:
+        (TRUSTED / "report-raw.json").write_bytes(read_agent_file(args.result))
+    except (OSError, ValueError) as error:
+        print(f"::warning::no report kept: {error}")
 
 
 def without_set_aside(report):
@@ -1099,7 +1180,7 @@ def cmd_publish(_args):
         report, failure = {}, "the session's report is not an object"
     # The raw report may describe a set-aside item: it is read once and never uploaded.
     raw.unlink(missing_ok=True)
-    report = review_report(report, context, catalog, Executor.log_entries())
+    report = review_report(clean_report(report), context, catalog, Executor.log_entries())
     summary = without_passwords(render_summary(report, context, failure))
     write_json(TRUSTED / "report.json", without_set_aside(report))
     target = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -1157,6 +1238,10 @@ def cmd_teardown(_args):
         if not data.get("stopped") and instance.container():
             (logs / f"{instance.id}.log").write_text(instance.logs(tail=100000))
         instance.down(keep_volumes=False)
+    # The full action log holds the agent's purposes and every output: it stays out of the public artifact.
+    keep = ("id", "type", "status", "requested_at", "started_at", "finished_at", "instance")
+    summary = [{k: e[k] for k in keep if k in e} for e in Executor.log_entries()]
+    (TRUSTED / "actions-summary.jsonl").write_text("".join(json.dumps(e) + "\n" for e in summary))
     scrub(load_passwords().values())
 
 
