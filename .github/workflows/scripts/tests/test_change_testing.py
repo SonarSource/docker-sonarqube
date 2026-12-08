@@ -79,6 +79,11 @@ def test_plan_names_only_known_environments_and_commits():
                          context_of(sha), CATALOG)
 
 
+def rejected(result, state, message, seen=()):
+    accepted, refused = ct.validate_round(result, context_of(), CATALOG, state, seen)
+    return not accepted and len(refused) == 1 and message in refused[0]["output"]
+
+
 def round_result(*actions, **changes):
     return {"status": "continue", "actions": list(actions), "findings": []} | changes
 
@@ -93,24 +98,29 @@ def test_round_actions_are_limited_to_the_catalog(repo):
             ({"id": "x", "type": "logs", "environment": "host"}, "was not started"),
             ({"id": "x", "type": "recreate", "environment": "community-build"}, "needs a compose"),
             ({"id": "../x", "type": "logs", "environment": "community-build"}, "invalid or repeated")):
-        with pytest.raises(ct.PlanError, match=message):
-            ct.validate_round(round_result(action), context_of(), CATALOG, state)
-    with pytest.raises(ct.PlanError, match="invalid or repeated"):
-        ct.validate_round(round_result({"id": "r1-logs", "type": "logs", "environment": "community-build"}),
-                          context_of(), CATALOG, state, {"r1-logs"})
+        assert rejected(round_result(action), state, message)
+    assert rejected(round_result({"id": "r1-logs", "type": "logs", "environment": "community-build"}),
+                    state, "invalid or repeated", {"r1-logs"})
 
 
-def test_generate_keeps_its_own_output_and_inputs_inside_the_run(repo):
+def test_one_bad_action_does_not_cost_the_round(repo):
+    state = {"started": ["community-build"]}
+    accepted, refused = ct.validate_round(round_result(
+        {"id": "ok", "type": "logs", "environment": "community-build"},
+        {"id": "bad", "type": "generate", "args": ["--out", "/tmp"]}), context_of(), CATALOG, state)
+    assert [a["id"] for a in accepted] == ["ok"]
+    assert refused[0]["id"] == "bad" and refused[0]["status"] == "rejected" and "--out" in refused[0]["output"]
+
+
+def test_generate_keeps_its_own_output_and_runs_no_profile(repo):
     state = {"started": []}
-    (repo / ct.WORK / "fixtures" / "ca-dir").mkdir(parents=True)
-    ct.validate_round(round_result({"id": "g", "type": "generate",
-                                    "args": ["--custom-ca-dir", "build/change-testing/fixtures/ca-dir"]}),
-                      context_of(), CATALOG, state)
-    for args in (["--out", "/tmp/x"], ["--profile=p.json"], ["--custom-ca-dir", "/etc/ssl/certs"],
-                 ["--sonar-secret-key-file=../../secret"], "--edition enterprise"):
-        with pytest.raises(ct.PlanError):
-            ct.validate_round(round_result({"id": "g", "type": "generate", "args": args}), context_of(),
-                              CATALOG, state)
+    for args in (["--custom-ca-dir", "build/change-testing/fixtures/ca-dir"], ["--custom-ca-dir", "../ca"],
+                 ["--custom-ca-dir=certs"]):
+        accepted, _ = ct.validate_round(round_result({"id": "g", "type": "generate", "args": args}),
+                                        context_of(), CATALOG, state)
+        assert accepted
+    for args in (["--out", "/tmp/x"], ["--out=x"], ["--profile=p.json"], "--edition enterprise", [1]):
+        assert rejected(round_result({"id": "g", "type": "generate", "args": args}), state, "")
 
 
 def test_compose_config_only_reads_generated_bundles(repo):
@@ -120,8 +130,7 @@ def test_compose_config_only_reads_generated_bundles(repo):
     action = {"id": "c", "type": "compose-config", "path": "build/change-testing/generator/g1"}
     ct.validate_round(round_result(action), context_of(), CATALOG, {"started": []})
     for path in ("example-compose-files/sq-with-postgres", "build/change-testing/generator/../../.."):
-        with pytest.raises(ct.PlanError):
-            ct.validate_round(round_result({**action, "path": path}), context_of(), CATALOG, {"started": []})
+        assert rejected(round_result({**action, "path": path}), {"started": []}, "outside")
     # A bundle written by a generate action of the same round does not exist yet when the round is validated.
     later = {**action, "path": "build/change-testing/generator/g2"}
     ct.validate_round(round_result(later), context_of(), CATALOG, {"started": []})
@@ -193,8 +202,7 @@ def test_actions_with_null_fields_from_the_schema_are_validated(repo):
     for action in ({"id": "g", "type": "generate", "environment": None, "path": None, "args": None},
                    {"id": "c", "type": "compose-config", "environment": None, "path": None, "args": None},
                    {"id": "r", "type": "restart", "environment": None, "path": None, "args": None}):
-        with pytest.raises(ct.PlanError):
-            ct.validate_round(round_result(action), context_of(), CATALOG, state)
+        assert rejected(round_result(action), state, "")
 
 
 def test_prompt_puts_the_rules_first_and_marks_the_data_untrusted(repo, monkeypatch):

@@ -325,35 +325,50 @@ def cmd_prepare(args):
 
 # ---- rounds -------------------------------------------------------------------------------------
 
+def validate_action(action, catalog, state, seen):
+    """Raises PlanError for an action the executor must not run; normalizes the ones it may."""
+    if not isinstance(action, dict) or not ID.match(str(action.get("id", ""))) or action["id"] in seen:
+        raise PlanError(f"action id {action.get('id') if isinstance(action, dict) else action!r} is invalid or repeated")
+    kind = action.get("type")
+    if kind not in catalog["actions"]:
+        raise PlanError(f"unknown action {kind!r}")
+    if kind == "generate":
+        action["args"] = generator_args(action.get("args"), catalog)
+        return
+    if kind == "compose-config":
+        action["path"] = str(bundle_dir(action.get("path")))
+        return
+    name = action.get("environment")
+    if name not in state["started"]:
+        raise PlanError(f"environment {name!r} was not started")
+    if kind == "recreate" and catalog["environments"][name]["kind"] != "compose":
+        raise PlanError(f"recreate needs a compose environment, not {name}")
+
+
 def validate_round(result, context, catalog, state, seen=()):
+    """Checks the round; returns the actions to run and, per rejected action, why. One bad action does not
+    cost the whole round: the agent sees the reason in the next round."""
     if not isinstance(result, dict) or result.get("status") not in ("continue", "done"):
         raise PlanError("the round result has no status continue or done")
     actions = result.get("actions", [])
     if not isinstance(actions, list) or len(actions) > catalog["limits"]["max_actions_per_round"]:
         raise PlanError("too many actions")
-    seen = set(seen)
+    seen, accepted, rejected = set(seen), [], []
     for action in actions:
-        if not isinstance(action, dict) or not ID.match(str(action.get("id", ""))) or action["id"] in seen:
-            raise PlanError(f"action id {action.get('id') if isinstance(action, dict) else action!r} is invalid or repeated")
+        try:
+            validate_action(action, catalog, state, seen)
+        except PlanError as error:
+            rejected.append({"id": str(action.get("id", "")) if isinstance(action, dict) else "",
+                             "type": action.get("type") if isinstance(action, dict) else None,
+                             "status": "rejected", "output": str(error)})
+            continue
         seen.add(action["id"])
-        kind = action.get("type")
-        if kind not in catalog["actions"]:
-            raise PlanError(f"unknown action {kind!r}")
-        if kind == "generate":
-            action["args"] = generator_args(action.get("args"), catalog)
-            continue
-        if kind == "compose-config":
-            action["path"] = str(bundle_dir(action.get("path")))
-            continue
-        name = action.get("environment")
-        if name not in state["started"]:
-            raise PlanError(f"environment {name!r} was not started")
-        if kind == "recreate" and catalog["environments"][name]["kind"] != "compose":
-            raise PlanError(f"recreate needs a compose environment, not {name}")
+        accepted.append(action)
     for finding in result.get("findings", []):
         finding["commit"] = match_commit(finding.get("commit"), context)
         if finding.get("verdict") not in VERDICTS:
             raise PlanError(f"unknown verdict {finding.get('verdict')!r}")
+    return accepted, rejected
 
 
 def under(path, root):
@@ -365,18 +380,14 @@ def under(path, root):
 
 
 def generator_args(args, catalog):
-    """Generator flags the executor may pass: the output and profile are its own, and files the generator reads
-    must come from the run's fixtures."""
+    """The executor owns where the bundle goes (--out) and runs no profile file (--profile). The generator runs
+    as the agent user, so the paths it reads are limited to what the agent can read anyway."""
     if not isinstance(args, list) or not all(isinstance(a, str) and len(a) <= 500 for a in args) or len(args) > 60:
         raise PlanError("generate needs args, a list of at most 60 strings")
-    for index, arg in enumerate(args):
+    for arg in args:
         option = arg.split("=", 1)[0]
         if option in ("--out", "--profile"):
             raise PlanError(f"generate does not accept {option}")
-        if option in catalog["generator_path_options"]:
-            value = arg.split("=", 1)[1] if "=" in arg else (args[index + 1] if index + 1 < len(args) else "")
-            if value:
-                under(value, WORK)
     return args
 
 
@@ -455,9 +466,9 @@ def cmd_execute(args):
         raise SystemExit(f"round {args.round} returned no result")
     result = json.loads(Path(args.result).read_text())
     earlier = {a["id"] for r in data["rounds"] for a in r["actions"]}
-    validate_round(result, context, catalog, state, earlier)
+    accepted, rejected = validate_round(result, context, catalog, state, earlier)
     write_json(TRUSTED / "rounds" / f"result-{args.round}.json", result)
-    executed = [run_action(a, catalog, catalog["limits"]["max_output_bytes"]) for a in result.get("actions", [])]
+    executed = rejected + [run_action(a, catalog, catalog["limits"]["max_output_bytes"]) for a in accepted]
     data["rounds"].append({"round": args.round, "notes": result.get("notes", ""), "actions": executed,
                            "findings": result.get("findings", [])})
     set_output("data-file", export(f"round-{args.round + 1}.json", data))

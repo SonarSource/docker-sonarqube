@@ -42,8 +42,8 @@ You can do these yourself, in this round:
 Ask the executor, through `actions`, for anything else:
 
 - `{"type": "generate", "id": "r1-ent", "purpose": "...", "args": ["--edition", "enterprise"], "environment": null, "path": null}`:
-  runs the generator into `build/change-testing/generator/<id>/`. No `--out` or `--profile`; paths passed
-  to `--custom-ca-dir` or `--sonar-secret-key-file` must come from `fixtures`.
+  runs the generator into `build/change-testing/generator/<id>/`. No `--out` or `--profile`. `fixtures`
+  lists ready-made CA directories for `--custom-ca-dir`; other paths work too.
 - `{"type": "compose-config", "id": "...", "purpose": "...", "path": "build/change-testing/generator/<id>", "environment": null, "args": null}`.
 - `{"type": "recreate", "id": "...", "purpose": "...", "environment": "<compose environment>", "path": null, "args": null}`: down
   without removing volumes, then up, and wait for SonarQube.
@@ -52,7 +52,8 @@ Ask the executor, through `actions`, for anything else:
 
 Every action has all six fields; set the ones an action does not use to `null`.
 
-Action ids are short, readable, unique for the whole session, and use only letters, digits, `.`, `_`
+An action the executor refuses comes back with the status `rejected` and the reason; the other
+actions of the round still run. Action ids are short, readable, unique for the whole session, and use only letters, digits, `.`, `_`
 and `-`. `purpose` says what you expect, so the
 output can be checked against it. Actions run after this round, in order; you see their results in the
 next round. Do not run Docker yourself.

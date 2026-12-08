@@ -27,11 +27,11 @@
     },
     "generator": {
       "kind": "local",
-      "description": "Nothing is started. Ask the executor to run agentic-compose-generator/generate.py with the generate action; you may also run generate.py yourself with --out - or --print-inputs-schema, which write no file. CA directories to pass to --custom-ca-dir are under build/change-testing/fixtures/."
+      "description": "Nothing is started. Ask the executor to run agentic-compose-generator/generate.py with the generate action; you may also run generate.py yourself with --out - or --print-inputs-schema, which write no file. Ready-made CA directories for --custom-ca-dir (empty, without a CA, with one CA) are listed under fixtures."
     }
   },
   "actions": {
-    "generate": "run agentic-compose-generator/generate.py with the given args (a list of strings, no --out, no --profile) into build/change-testing/generator/<action id>/; returns the exit code, the output and the files written",
+    "generate": "run agentic-compose-generator/generate.py as the agent user with the given args (a list of strings; no --out, which the executor sets, and no --profile) into build/change-testing/generator/<action id>/; returns the exit code, the output and the files written",
     "compose-config": "docker compose config --quiet on a bundle directory written by an earlier generate action",
     "recreate": "docker compose down (volumes kept) then up, and wait until SonarQube is UP again (compose environments only)",
     "restart": "restart the SonarQube container and wait until it is UP again",
@@ -44,9 +44,5 @@
     "max_output_bytes": 8000,
     "startup_timeout_seconds": 600,
     "max_prompt_data_bytes": 300000
-  },
-  "generator_path_options": [
-    "--custom-ca-dir",
-    "--sonar-secret-key-file"
-  ]
+  }
 }
