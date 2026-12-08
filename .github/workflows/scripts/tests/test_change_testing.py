@@ -1,7 +1,12 @@
-"""The trusted boundary of the change-testing workflow: what is collected and what the model may ask for."""
+"""The trusted boundary of the change-testing workflow: what is collected, what the agent may ask for, and
+what is published."""
 import importlib.util
 import json
 import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -25,205 +30,253 @@ def commit(repo, path, text, message):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "master"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
     commit(tmp_path, "README.md", "start\n", "start")
-    subprocess.run(["git", "tag", "1.0"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "tag", "26.11.0.1"], cwd=tmp_path, check=True)
     monkeypatch.chdir(tmp_path)
+    for name in ("TRUSTED", "STATE", "ACTIONS_LOG", "SECRETS"):
+        monkeypatch.setattr(ct, name, {"TRUSTED": tmp_path / "state", "STATE": tmp_path / "state/state.json",
+                                       "ACTIONS_LOG": tmp_path / "state/actions.jsonl",
+                                       "SECRETS": tmp_path / "secrets.json"}[name])
+    monkeypatch.setattr(ct, "HARNESS", HARNESS)
+    monkeypatch.setattr(ct, "CATALOG", HARNESS / "environments.json")
     return tmp_path
 
 
-def context_of(*shas):
-    return {"commits": [{"sha": sha} for sha in shas]}
+def no_fetch(_url):
+    raise urllib.error.URLError("offline")
 
 
-def test_collect_keeps_only_changes_outside_ci(repo):
-    product = commit(repo, "community-build/Dockerfile", "FROM x\n", "bump image")
+# ---- collect ------------------------------------------------------------------------------------
+
+def test_collect_keeps_changes_outside_ci_with_their_areas(repo):
+    image = commit(repo, "community-build/Dockerfile", "FROM x\n", "SONAR-1 Bump the image")
     commit(repo, ".github/workflows/ci.yml", "on: push\n", "ci only")
     commit(repo, ".trivyignore.yaml", "x\n", "trivy only")
-    mixed = commit(repo, "example-compose-files/a.yml", "a\n", "mixed")
+    example = commit(repo, "example-compose-files/a/docker-compose.yml", "a\n", "mixed")
     commit(repo, ".github/workflows/ci.yml", "on: pull_request\n", "still ci")
-    context = ct.collect(CATALOG, "1.0", "HEAD")
-    assert [c["sha"] for c in context["commits"]] == [product, mixed]
+    context = ct.collect(CATALOG, "26.11.0.1", "HEAD", fetch=no_fetch)
+    assert [c["sha"] for c in context["commits"]] == [image, example]
+    assert [c["areas"] for c in context["commits"]] == [["community-image"], ["compose-examples"]]
     assert len(context["excluded_commits"]) == 3
     assert all(".github" not in line for c in context["commits"] for line in c["files"])
 
 
-def test_collect_skips_denylisted_commits(repo):
-    sha = commit(repo, "agentic-compose-generator/generate.py", "x\n", "excluded")
-    catalog = {**CATALOG, "excluded_commits": {sha: "out of scope"}}
-    context = ct.collect(catalog, "1.0", "HEAD")
+def test_security_fixes_are_excluded_by_their_message_with_a_neutral_reason(repo):
+    commit(repo, "agentic-compose-generator/generate.py", "x\n", "SONAR-2 Fix SSF-123")
+    listed = commit(repo, "agentic-compose-generator/generate.py", "y\n", "excluded")
+    catalog = {**CATALOG, "excluded_commits": {listed: "out of scope for this workflow"}}
+    context = ct.collect(catalog, "26.11.0.1", "HEAD", fetch=no_fetch)
     assert context["commits"] == []
-    assert context["excluded_commits"][0]["reason"] == "out of scope"
+    assert {e["reason"] for e in context["excluded_commits"]} == {ct.NEUTRAL_REASON}
+    assert "secur" not in json.dumps(context["excluded_commits"]).lower()
 
 
-def test_collect_stays_under_the_data_file_limit(repo):
-    commit(repo, "big.txt", "x" * 50000 + "\n", "big")
+def test_only_public_tickets_are_read_without_credentials(repo):
+    commit(repo, "community-build/Dockerfile", "FROM x\n", "SONAR-7 Bump, see SPE-9")
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return json.dumps({"fields": {"summary": "Bump it", "issuetype": {"name": "Task"}, "description": {
+            "type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Why."}]}]}}})
+    context = ct.collect(CATALOG, "26.11.0.1", "HEAD", fetch=fetch)
+    assert len(asked) == 1 and "/issue/SONAR-7?" in asked[0]
+    assert context["commits"][0]["tickets"] == [{"key": "SONAR-7", "type": "Task", "summary": "Bump it",
+                                                 "description": "Why."}]
+
+
+def test_an_unreadable_ticket_is_left_out(repo):
+    commit(repo, "community-build/Dockerfile", "FROM x\n", "SONAR-8 Restricted")
+    assert ct.collect(CATALOG, "26.11.0.1", "HEAD", fetch=no_fetch)["commits"][0]["tickets"] == []
+
+
+def test_collect_stays_under_the_prompt_limit(repo):
+    commit(repo, "community-build/big.txt", "x" * 50000 + "\n", "big")
     catalog = {**CATALOG, "limits": {**CATALOG["limits"], "max_context_bytes": 10000}}
-    context = ct.collect(catalog, "1.0", "HEAD")
+    context = ct.collect(catalog, "26.11.0.1", "HEAD", fetch=no_fetch)
     assert len(json.dumps(context).encode()) <= 10000
     assert context["commits"][0]["diff_truncated"]
 
 
-def test_plan_names_only_known_environments_and_commits():
-    sha = "a" * 40
-    plan = {"tests": [{"commit": sha[:7], "environments": ["generator"], "checks": ["run it"]}]}
-    assert ct.validate_plan(plan, context_of(sha), CATALOG) == ["generator"]
-    assert plan["tests"][0]["commit"] == sha
-    with pytest.raises(ct.PlanError, match="unknown environment"):
-        ct.validate_plan({"tests": [{"commit": sha, "environments": ["host"], "checks": []}]},
-                         context_of(sha), CATALOG)
-    with pytest.raises(ct.PlanError, match="not one of the commits"):
-        ct.validate_plan({"tests": [{"commit": "b" * 40, "environments": ["generator"], "checks": []}]},
-                         context_of(sha), CATALOG)
+def test_the_base_is_the_last_release_tag_of_the_branch(repo):
+    commit(repo, "a.txt", "a\n", "a")
+    subprocess.run(["git", "tag", "2026.5.5"], cwd=repo, check=True)  # a Server tag, not a master release
+    commit(repo, "b.txt", "b\n", "b")
+    assert ct.resolve_base(CATALOG, "HEAD", "master")[0] == "26.11.0.1"
+    assert ct.resolve_base(CATALOG, "HEAD", "release/2026.5")[0] == "2026.5.5"
 
 
-def rejected(result, state, message, seen=()):
-    accepted, refused = ct.validate_round(result, context_of(), CATALOG, state, seen)
-    return not accepted and len(refused) == 1 and message in refused[0]["output"]
+def test_regression_mode_tests_the_areas_tested_least_recently():
+    history = {"runs": [{"date": "2026-12-01", "areas": ["community-image"]},
+                        {"date": "2026-12-05", "areas": ["compose-examples"]}]}
+    assert ct.pick_regression_areas(CATALOG, history, 2) == ["agentic-compose-generator", "community-image"]
 
 
-def round_result(*actions, **changes):
-    return {"status": "continue", "actions": list(actions), "findings": []} | changes
+# ---- snapshot and prompt ------------------------------------------------------------------------
+
+def test_procedures_are_the_bash_blocks_with_their_placeholders():
+    markdown = "# Moving\n\nText\n\n```bash\ndocker run -v <project>_data:/v alpine ls\n```\n\n```yaml\nx: 1\n```\n"
+    blocks = ct.code_blocks(markdown)
+    assert blocks == [{"heading": "Moving", "code": "docker run -v <project>_data:/v alpine ls"}]
 
 
-def test_round_actions_are_limited_to_the_catalog(repo):
-    state = {"started": ["compose-sq-with-postgres", "community-build"]}
-    ok = round_result({"id": "r1-recreate", "type": "recreate", "environment": "compose-sq-with-postgres"},
-                      {"id": "r1-logs", "type": "logs", "environment": "community-build"})
-    ct.validate_round(ok, context_of(), CATALOG, state)
-    for action, message in (
-            ({"id": "x", "type": "shell", "environment": "community-build"}, "unknown action"),
-            ({"id": "x", "type": "logs", "environment": "host"}, "was not started"),
-            ({"id": "x", "type": "recreate", "environment": "community-build"}, "needs a compose"),
-            ({"id": "../x", "type": "logs", "environment": "community-build"}, "invalid or repeated")):
-        assert rejected(round_result(action), state, message)
-    assert rejected(round_result({"id": "r1-logs", "type": "logs", "environment": "community-build"}),
-                    state, "invalid or repeated", {"r1-logs"})
+def test_procedures_accept_plain_values_for_their_placeholders_only():
+    procedure = {"id": "README.md#1", "code": "docker volume inspect <project>_data <other>",
+                 "placeholders": ["<other>", "<project>"]}
+    assert ct.procedure_command(procedure, {"<project>": "ct-x", "<other>": "v1"}) == \
+        "docker volume inspect ct-x_data v1"
+    for substitutions, message in (({"<project>": "ct-x"}, "fill in <other>"),
+                                   ({"<project>": "x; rm -rf /", "<other>": "v"}, "must match"),
+                                   ({"<project>": "$(id)", "<other>": "v"}, "must match"),
+                                   ({"<nope>": "x"}, "not a placeholder")):
+        with pytest.raises(ct.PlanError, match=message):
+            ct.procedure_command(procedure, substitutions)
 
 
-def test_one_bad_action_does_not_cost_the_round(repo):
-    state = {"started": ["community-build"]}
-    accepted, refused = ct.validate_round(round_result(
-        {"id": "ok", "type": "logs", "environment": "community-build"},
-        {"id": "bad", "type": "generate", "args": ["--out", "/tmp"]}), context_of(), CATALOG, state)
-    assert [a["id"] for a in accepted] == ["ok"]
-    assert refused[0]["id"] == "bad" and refused[0]["status"] == "rejected" and "--out" in refused[0]["output"]
+def test_snapshot_keeps_head_and_base_compose_files_and_procedures(repo):
+    compose = "example-compose-files/sq-with-postgres/docker-compose.yml"
+    commit(repo, compose, "services: {sonarqube: {image: old}}\n", "old example")
+    subprocess.run(["git", "tag", "26.12.0.1"], cwd=repo, check=True)
+    commit(repo, compose, "services: {sonarqube: {image: new}}\n", "new example")
+    commit(repo, "example-compose-files/README.md", "# Move\n\n```bash\necho <project>\n```\n", "docs")
+    ct.cmd_snapshot(type("Args", (), {"base": "26.12.0.1"})())
+    (repo / compose).write_text("services: {sonarqube: {image: evil, privileged: true}}\n")
+    snapshots = repo / "state/compose/compose-sq-with-postgres"
+    assert "new" in (snapshots / "head.yml").read_text() and "old" in (snapshots / "base.yml").read_text()
+    assert ct.read_json("procedures.json")[0]["placeholders"] == ["<project>"]
 
 
-def test_generate_keeps_its_own_output_and_runs_no_profile(repo):
-    state = {"started": []}
-    for args in (["--custom-ca-dir", "build/change-testing/fixtures/ca-dir"], ["--custom-ca-dir", "../ca"],
-                 ["--custom-ca-dir=certs"]):
-        accepted, _ = ct.validate_round(round_result({"id": "g", "type": "generate", "args": args}),
-                                        context_of(), CATALOG, state)
-        assert accepted
-    for args in (["--out", "/tmp/x"], ["--out=x"], ["--profile=p.json"], "--edition enterprise", [1]):
-        assert rejected(round_result({"id": "g", "type": "generate", "args": args}), state, "")
-
-
-def test_compose_config_only_reads_generated_bundles(repo):
-    bundle = repo / ct.GENERATOR_DIR / "g1"
-    bundle.mkdir(parents=True)
-    (bundle / "docker-compose.yaml").write_text("services: {}\n")
-    action = {"id": "c", "type": "compose-config", "path": "build/change-testing/generator/g1"}
-    ct.validate_round(round_result(action), context_of(), CATALOG, {"started": []})
-    for path in ("example-compose-files/sq-with-postgres", "build/change-testing/generator/../../.."):
-        assert rejected(round_result({**action, "path": path}), {"started": []}, "outside")
-    # A bundle written by a generate action of the same round does not exist yet when the round is validated.
-    later = {**action, "path": "build/change-testing/generator/g2"}
-    ct.validate_round(round_result(later), context_of(), CATALOG, {"started": []})
-    assert ct.run_action(later, CATALOG, 1000)["status"] == "rejected"
-    (bundle / "docker-compose.yaml").write_text("include:\n  - other.yaml\n")
-    with pytest.raises(ct.PlanError, match="include"):
-        ct.check_bundle("build/change-testing/generator/g1")
-
-
-def test_summary_never_describes_private_review_items():
-    sha_bug, sha_private = "a" * 40, "b" * 40
-    context = {"base": "1.0", "commits": [{"sha": sha_bug, "subject": "fix volume"},
-                                          {"sha": sha_private, "subject": "hidden-subject"}],
-               "excluded_commits": []}
-    findings = {sha_bug: {"commit": sha_bug, "verdict": "bug", "summary": "data | lost",
-                          "evidence": ["<script>"]},
-                sha_private: {"commit": sha_private, "verdict": "needs_private_review", "summary": "hidden-summary",
-                              "evidence": ["hidden-evidence"]}}
-    summary = ct.render_summary(context, {"tests": []}, findings)
-    for hidden in ("bbbbbbb", "hidden-subject", "hidden-summary", "hidden-evidence"):
-        assert hidden not in summary
-    assert "1 item(s) were set aside" in summary
-    assert "data &#124; lost" in summary and "&lt;script&gt;" in summary
-
-
-def test_summary_without_changes():
-    summary = ct.render_summary({"base": "1.0", "commits": [], "excluded_commits": [{}]}, None, {})
-    assert "No change to test" in summary
-
-
-def test_latest_finding_per_commit_wins():
-    first = {"findings": [{"commit": "a", "verdict": "pass", "summary": ""}]}
-    last = {"findings": [{"commit": "a", "verdict": "bug", "summary": ""}]}
-    assert ct.final_findings([first, last])["a"]["verdict"] == "bug"
-
-
-def test_the_executor_reads_its_own_copy_not_the_models(repo):
-    ct.export("context.json", {"commits": [{"sha": "a" * 40}]})
-    (repo / ct.WORK / "context.json").write_text('{"commits": [{"sha": "' + "b" * 40 + '"}]}')
-    assert ct.read_json("context.json")["commits"][0]["sha"] == "a" * 40
-
-
-def test_output_schemas_match_the_catalog():
-    plan = json.loads((HARNESS / "plan.schema.json").read_text())
-    round_ = json.loads((HARNESS / "round.schema.json").read_text())
-    test_item = plan["properties"]["tests"]["items"]
-    assert test_item["properties"]["environments"]["items"]["enum"] == sorted(CATALOG["environments"])
-    action = round_["properties"]["actions"]["items"]
-    assert action["properties"]["type"]["enum"] == sorted(CATALOG["actions"])
-    finding = round_["properties"]["findings"]["items"]
-    assert finding["properties"]["verdict"]["enum"] == list(ct.VERDICTS)
-
-    def strict(node):  # what OpenAI structured outputs require
-        if node.get("type") == "object":
-            assert node["additionalProperties"] is False
-            assert sorted(node["required"]) == sorted(node["properties"])
-            for child in node["properties"].values():
-                strict(child)
-        if "items" in node:
-            strict(node["items"])
-    strict(plan)
-    strict(round_)
-
-
-def test_actions_with_null_fields_from_the_schema_are_validated(repo):
-    state = {"started": ["community-build"]}
-    ct.validate_round(round_result({"id": "l", "type": "logs", "purpose": "", "environment": "community-build",
-                                    "path": None, "args": None}), context_of(), CATALOG, state)
-    for action in ({"id": "g", "type": "generate", "environment": None, "path": None, "args": None},
-                   {"id": "c", "type": "compose-config", "environment": None, "path": None, "args": None},
-                   {"id": "r", "type": "restart", "environment": None, "path": None, "args": None}):
-        assert rejected(round_result(action), state, "")
-
-
-def test_prompt_puts_the_rules_first_and_marks_the_data_untrusted(repo, monkeypatch):
-    monkeypatch.setattr(ct, "HARNESS", HARNESS)
-    small = ct.build_prompt("tester", "Round 1 of 3.", "round-1.json", {"x": 1}, 1000)
-    assert small.index("# Rules for every change-testing session") < small.index("# Test docker-sonarqube")
-    assert "untrusted" in small and '"x": 1' in small and "build/change-testing/round-1.json" in small
-    large = ct.build_prompt("planner", "Plan.", "context.json", {"x": "y" * 2000}, 1000)
+def test_prompt_puts_the_rules_first_and_keeps_passwords_out(repo):
+    ct.save_password("community-build-1", "Pw-community-1!")
+    prompt = ct.build_prompt("Test it.", {"credentials_file": str(ct.CREDENTIALS), "x": 1}, 100000)
+    assert prompt.index("# Rules for every change-testing session") < prompt.index("# Test the docker-sonarqube")
+    assert "untrusted" in prompt and "credentials.json" in prompt and "Pw-community-1!" not in prompt
+    large = ct.build_prompt("Test it.", {"x": "y" * 2000}, 1000)
     assert "too large" in large and "yyyy" not in large
 
 
-def test_snapshot_keeps_the_compose_files_the_model_could_edit_later(repo, monkeypatch):
-    monkeypatch.setattr(ct, "CATALOG", HARNESS / "environments.json")
-    compose = repo / "example-compose-files/sq-with-postgres/docker-compose.yml"
-    compose.parent.mkdir(parents=True)
-    compose.write_text("services: {sonarqube: {image: sonarqube}}\n")
-    ct.cmd_snapshot(None)
-    compose.write_text("services: {sonarqube: {image: evil, privileged: true}}\n")
-    args = ct.compose_args("compose-sq-with-postgres", CATALOG)
-    snapshot = Path(args[args.index("-f") + 1])
-    assert "evil" not in snapshot.read_text()
+# ---- the action server's checks -----------------------------------------------------------------
+
+@pytest.fixture
+def executor(repo):
+    (repo / "state").mkdir(exist_ok=True)
+    ct.write_json(repo / "state/procedures.json", [
+        {"id": "example-compose-files/README.md#1", "heading": "Move", "code": "docker compose ps <x>",
+         "placeholders": ["<x>"]}])
+    return ct.Executor(CATALOG)
+
+
+def started(executor, environment="compose-sq-with-postgres", version="base", stopped=False):
+    instance_id = f"{environment}-{len(executor.state['instances']) + 1}"
+    executor.state["instances"][instance_id] = {"id": instance_id, "environment": environment, "version": version,
+                                                "params": {}, "port": 10000, "stopped": stopped}
+    return instance_id
+
+
+def rejected(executor, action, message):
+    entry = executor.submit(action)
+    return entry["status"] == "rejected" and message in entry["output"]
+
+
+def test_start_takes_known_environments_versions_and_parameter_values(executor):
+    assert executor.submit({"id": "s1", "type": "start", "environment": "compose-sq-with-postgres",
+                            "version": "base", "params": {"POSTGRES_VERSION": "16"}})["status"] == "queued"
+    for action, message in (
+            ({"id": "a", "type": "start", "environment": "generator"}, "start needs one of"),
+            ({"id": "b", "type": "start", "environment": "host"}, "start needs one of"),
+            ({"id": "c", "type": "start", "environment": "community-build", "version": "nightly"}, "can start at"),
+            ({"id": "d", "type": "start", "environment": "compose-sq-with-postgres", "params": {"POSTGRES_VERSION": "9"}},
+             "must be one of"),
+            ({"id": "e", "type": "start", "environment": "community-build", "params": {"SONAR_X": "1"}},
+             "is not one of")):
+        assert rejected(executor, action, message), action
+
+
+def test_start_respects_the_instance_limits(executor):
+    started(executor)
+    assert rejected(executor, {"id": "a", "type": "start", "environment": "compose-sq-with-postgres"}, "fixed container names")
+    started(executor, "community-build")
+    assert rejected(executor, {"id": "b", "type": "start", "environment": "community-build"}, "at most 2 instances")
+
+
+def test_instance_actions_need_a_running_instance_and_upgrade_starts_at_base(executor):
+    base = started(executor)
+    head = started(executor, "community-build", version="head")
+    gone = started(executor, "community-build", stopped=True)
+    assert executor.submit({"id": "u1", "type": "upgrade", "instance": base})["status"] == "queued"
+    assert rejected(executor, {"id": "u2", "type": "upgrade", "instance": head}, "started at version base")
+    assert rejected(executor, {"id": "r1", "type": "recreate", "instance": gone}, "is not running")
+    assert rejected(executor, {"id": "r2", "type": "logs", "instance": None}, "is not running")
+
+
+def test_procedures_run_against_compose_instances_only(executor):
+    compose = started(executor)
+    container = started(executor, "community-build", version="head")
+    procedure = "example-compose-files/README.md#1"
+    assert executor.submit({"id": "p1", "type": "run-procedure", "instance": compose, "procedure": procedure,
+                            "substitutions": {"<x>": "db"}})["status"] == "queued"
+    assert rejected(executor, {"id": "p2", "type": "run-procedure", "instance": container, "procedure": procedure,
+                               "substitutions": {"<x>": "db"}}, "needs a Compose instance")
+    assert rejected(executor, {"id": "p3", "type": "run-procedure", "instance": compose, "procedure": "x#9"},
+                    "unknown procedure")
+
+
+def test_ids_are_unique_and_unknown_actions_refused(executor):
+    assert executor.submit({"id": "g1", "type": "generate", "args": ["--edition", "enterprise"]})["status"] == "queued"
+    assert rejected(executor, {"id": "g1", "type": "generate", "args": []}, "already used")
+    assert rejected(executor, {"id": "../x", "type": "logs"}, "needs an id")
+    assert rejected(executor, {"id": "x", "type": "shell"}, "unknown action")
+    for args in (["--out", "/tmp/x"], ["--out=x"], ["--profile=p.json"], "--edition enterprise", [1]):
+        assert rejected(executor, {"id": f"g-{len(executor.seen)}", "type": "generate", "args": args}, "")
+    assert rejected(executor, {"id": "c1", "type": "compose-config", "path": "example-compose-files"}, "outside")
+
+
+def test_rejections_are_logged_for_the_report(executor):
+    executor.submit({"id": "x", "type": "shell"})
+    assert [e["status"] for e in ct.Executor.log_entries()] == ["rejected"]
+
+
+def test_the_action_server_queues_runs_and_reports_actions(executor, monkeypatch):
+    monkeypatch.setattr(executor, "dispatch", lambda action: ("ok", f"did {action['id']}", {}))
+    server = ct.make_server(executor, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def post(body):
+        request = urllib.request.Request(f"{url}/actions", data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+    try:
+        assert post({"id": "x", "type": "shell"})[0] == 400
+        code, entry = post({"id": "g1", "type": "generate", "args": ["--edition", "enterprise"]})
+        assert code == 202 and entry["status"] == "queued"
+        for _ in range(50):
+            result = json.loads(urllib.request.urlopen(f"{url}/actions/g1").read())
+            if result["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.05)
+        assert result["status"] == "ok" and result["output"] == "did g1"
+        assert json.loads(urllib.request.urlopen(f"{url}/instances").read()) == []
+    finally:
+        server.shutdown()
+
+
+def test_compose_instances_change_only_the_image_and_a_loopback_port(executor, repo):
+    instance = ct.Instance(CATALOG, executor.state["instances"][started(executor)])
+    files = instance.compose_files("head")
+    override = Path(files[1]).read_text()
+    assert "local/sonarqube:community-build" in override and '"127.0.0.1:10000:9000"' in override
+    assert files[0].endswith("compose-sq-with-postgres/head.yml")
+    environment = instance.compose_environment()
+    assert environment["COMPOSE_PROJECT_NAME"] == f"ct-{instance.id}"
+    assert "PORTKEY_API_KEY" not in environment and "GH_TOKEN" not in environment
 
 
 def test_commands_built_from_model_input_run_as_the_agent_user(monkeypatch):
@@ -234,20 +287,100 @@ def test_commands_built_from_model_input_run_as_the_agent_user(monkeypatch):
     assert env is None
 
 
-def test_passwords_stay_out_of_the_state_and_the_prompt(repo, monkeypatch):
-    monkeypatch.setattr(ct, "SECRETS", repo / "secrets.json")
-    monkeypatch.setattr(ct, "HARNESS", HARNESS)
-    ct.save_password("community-build", "Pw-community-1!")
-    assert json.loads((repo / ct.CREDENTIALS).read_text())["community-build"]["password"] == "Pw-community-1!"
-    data = {"environments": {"community-build": {"admin": {"login": "admin",
-                                                           "credentials_file": str(ct.CREDENTIALS)}}}}
-    prompt = ct.build_prompt("tester", "Round 1", "round-1.json", data, 100000)
-    assert "Pw-community-1!" not in prompt and "credentials.json" in prompt
+# ---- report -------------------------------------------------------------------------------------
+
+def context_of(*shas, mode="changes", areas=()):
+    return {"base": "26.11.0.1", "head": "h", "mode": mode, "regression_areas": list(areas),
+            "commits": [{"sha": sha, "subject": f"subject {sha[:3]}", "areas": ["compose-examples"]} for sha in shas],
+            "excluded_commits": []}
 
 
-def test_scrub_covers_every_file_and_verify_blocks_the_upload(repo, monkeypatch):
-    monkeypatch.setattr(ct, "SECRETS", repo / "secrets.json")
-    ct.save_password("community-build", "Pw-community-1!")
+def scenario(kind="persistence", result="pass", could_fail="the project is missing", actions=("a1",)):
+    return {"kind": kind, "description": f"{kind} check", "could_fail_because": could_fail,
+            "actions": list(actions), "result": result}
+
+
+def actions_log(*ids, start="2026-12-08T10:00:00Z", end="2026-12-08T10:30:00Z"):
+    return [{"id": i, "status": "ok", "finished_at": start if n == 0 else end} for n, i in enumerate(ids)]
+
+
+def test_a_pass_that_could_not_fail_or_cites_no_real_action_is_inconclusive():
+    sha = "a" * 40
+    report = {"changes": [{"commit": sha[:7], "area": "compose-examples", "verdict": "ok", "scenarios": [
+        scenario(could_fail=""), scenario(actions=("ghost",)), scenario()]}], "bugs": []}
+    reviewed = ct.review_report(report, context_of(sha), CATALOG, actions_log("a1", "a2"))
+    results = [s["result"] for s in reviewed["changes"][0]["scenarios"]]
+    assert results == ["inconclusive", "inconclusive", "pass"]
+    assert reviewed["changes"][0]["commit"] == sha
+
+
+def test_depth_and_duration_are_measured_not_taken_from_the_model():
+    sha = "a" * 40
+    shallow = {"changes": [{"commit": sha, "area": "compose-examples", "verdict": "ok",
+                            "scenarios": [scenario("fresh-install"), scenario("persistence")]}], "bugs": []}
+    reviewed = ct.review_report(shallow, context_of(sha), CATALOG,
+                                actions_log("a1", "a2", end="2026-12-08T10:05:00Z"))
+    assert reviewed["changes"][0]["depth"]["below_minimum"] is True
+    assert reviewed["review"]["active_minutes"] == 5.0
+    assert any("under the 20 min minimum" in note for note in reviewed["review"]["notes"])
+    deep = {"changes": [{"commit": sha, "area": "compose-examples", "verdict": "ok", "scenarios": [
+        scenario(k) for k in ("fresh-install", "persistence", "upgrade", "parameters", "docs-procedure")]}], "bugs": []}
+    assert ct.review_report(deep, context_of(sha), CATALOG, actions_log("a1", "a2"))["changes"][0]["depth"][
+        "below_minimum"] is False
+
+
+def test_missing_and_unknown_commits_are_reported():
+    sha, other = "a" * 40, "b" * 40
+    report = {"changes": [{"commit": "c" * 7, "area": "x", "verdict": "ok", "scenarios": []}], "bugs": []}
+    notes = ct.review_report(report, context_of(sha, other), CATALOG, [])["review"]["notes"]
+    assert any("unknown commit" in n for n in notes)
+    assert any(f"no result for commit {sha[:7]}" in n for n in notes)
+
+
+def test_the_summary_never_describes_set_aside_items_and_escapes_the_rest():
+    shas = ["a" * 40, "b" * 40]
+    report = {"summary": "One <b>bug</b>.", "set_aside_for_private_review": 1, "changes": [
+        {"commit": shas[0], "area": "compose-examples", "verdict": "bugs-found", "scenarios": [scenario()]},
+        {"commit": shas[1], "area": "compose-examples", "verdict": "set-aside", "coverage": "hidden-coverage",
+         "scenarios": [scenario(kind="edge-case")]}],
+        "bugs": [{"id": "pg-data-lost", "rank": 1, "title": "Data | lost", "commit": shas[0], "severity": "data-loss",
+                  "regression": "likely", "steps_to_reproduce": ["curl <x>"], "expected": "kept", "actual": "lost",
+                  "evidence": ["<script>"], "root_cause": ""}], "leads_for_next_time": [], "limitations": []}
+    reviewed = ct.review_report(report, context_of(*shas), CATALOG, actions_log("a1", "a2"))
+    summary = ct.render_summary(reviewed, context_of(*shas))
+    for hidden in ("bbbbbbb", "hidden-coverage", "subject bbb"):
+        assert hidden not in summary
+    assert "2 item(s) were set aside" in summary
+    assert "Data &#124; lost" in summary and "&lt;script&gt;" in summary and "&lt;b&gt;" in summary
+
+
+def test_report_schema_is_strict_and_matches_the_catalog():
+    schema = json.loads((HARNESS / "report.schema.json").read_text())
+    scenario_schema = schema["properties"]["changes"]["items"]["properties"]["scenarios"]["items"]
+    assert scenario_schema["properties"]["kind"]["enum"] == list(CATALOG["scenario_kinds"])
+
+    def strict(node):  # what OpenAI structured outputs require
+        if node.get("type") == "object":
+            assert node["additionalProperties"] is False
+            assert sorted(node["required"]) == sorted(node["properties"])
+            for child in node["properties"].values():
+                strict(child)
+        if "items" in node:
+            strict(node["items"])
+    strict(schema)
+    severities = schema["properties"]["bugs"]["items"]["properties"]["severity"]["enum"]
+    assert "security" not in " ".join(severities)
+
+
+def test_no_excluded_commit_is_described_as_security_relevant():
+    for reason in CATALOG["excluded_commits"].values():
+        assert "secur" not in reason.lower()
+
+
+# ---- upload -------------------------------------------------------------------------------------
+
+def test_scrub_covers_every_file_and_verify_blocks_the_upload(repo):
+    ct.save_password("community-build-1", "Pw-community-1!")
     session = repo / "session"
     session.mkdir()
     (session / "prompt.md").write_text("password Pw-community-1! here")
@@ -259,6 +392,10 @@ def test_scrub_covers_every_file_and_verify_blocks_the_upload(repo, monkeypatch)
     ct.cmd_verify(type("Args", (), {"root": session})())
 
 
-def test_no_excluded_commit_is_described_as_security_relevant():
-    for reason in CATALOG["excluded_commits"].values():
-        assert "secur" not in reason.lower()
+def test_a_procedure_can_run_only_the_alternative_that_applies():
+    procedure = {"id": "README.md#1", "code": "# variant A\necho <a>\n# variant B\necho <b>",
+                 "placeholders": ["<a>", "<b>"]}
+    assert ct.procedure_command(procedure, {"<b>": "x"}, [3, 4]) == "# variant B\necho x"
+    for lines in ([0, 2], [3, 9], [4, 3], "1-2", [1]):
+        with pytest.raises(ct.PlanError, match="lines must be"):
+            ct.procedure_command(procedure, {"<a>": "x", "<b>": "y"}, lines)

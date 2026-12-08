@@ -1,16 +1,18 @@
 name: Change testing
 
-# Tests the changes since the last release with a Codex agent (SONAR-33702): Codex plans a test per
-# commit, trusted steps start the environments the plan needs, and Codex tests them over loopback.
+# Tests the changes since the last release with one Codex session (SONAR-33702). The agent starts,
+# upgrades and recreates environments through an action server on loopback, run by the executor
+# (.github/workflows/scripts/change-testing.py), and tests them over loopback.
 #
 # Trust boundary:
 # - Codex runs as the codex-agent user (safety-strategy unprivileged-user), which has no sudo and is
-#   not in the docker group, inside a Codex permission profile: :read-only for the planner, loopback
-#   (.github/change-testing/codex-config.toml) for the tester. The Portkey key stays in codex-action's
-#   proxy, which runs as the runner user.
-# - The model can write to the workspace, so the executor, its catalog, prompts and the session state
-#   are copied to $RUNNER_TEMP before any model step, and the executor never runs workspace code as the
-#   runner user.
+#   not in the docker group, inside the loopback permission profile (.github/change-testing/
+#   codex-config.toml). The Portkey key stays in codex-action's proxy, which runs as the runner user.
+# - The model can write to the workspace, so the executor, its catalog, prompt and session state are
+#   copied to $RUNNER_TEMP, and the Compose files, documented procedures and base image the executor
+#   starts are taken before the model runs. The action server checks every request against the catalog.
+# - The repository is public, and so are this run's logs and artifacts: the agent looks for functional
+#   bugs only, and the session is checked for throwaway passwords before it is uploaded.
 
 on:
   # TEMPORARY: lets the PR run the workflow before it reaches master. Remove before merging.
@@ -22,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Tag or commit to test from (empty = the last tag reachable from the branch).
+        description: Tag or commit to test from (empty = the last release tag before the branch head).
         required: false
         default: ""
 
@@ -36,6 +38,7 @@ permissions:
 env:
   AGENT_USER: codex-agent
   CODEX_VERSION: 0.149.1
+  CODEX_MODEL: gpt-6.1-sol
   PORTKEY_ENDPOINT: https://api.portkey.ai/v1/responses
   CODEX_ARGS: '["--ephemeral", "--config", "model_providers.codex-action-responses-proxy.http_headers.x-portkey-metadata=\"{\\\"_user\\\":\\\"docker-sonarqube-change-testing\\\"}\""]'
 
@@ -43,10 +46,11 @@ jobs:
   test:
     name: Test the changes since the last release
     runs-on: github-ubuntu-latest-s
-    timeout-minutes: 120
+    timeout-minutes: 150
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,23 +72,23 @@ jobs:
             echo "EXECUTOR=$harness/executor.py"
           } >> "$GITHUB_ENV"
 
+      # GH_TOKEN only reads the history artifact of earlier runs; no later step gets it.
       - name: Collect the changes
         id: context
         env:
-          # The PR run tests the range the ticket names: the last tag on master has no non-CI change yet.
+          GH_TOKEN: ${{ github.token }}
+          # The PR run tests the range the ticket names: the last release on master has no non-CI change yet.
           BASE: ${{ inputs.base || (github.event_name == 'pull_request' && '26.11.0.134175') || '' }}
         run: |
           python3 "$EXECUTOR" collect --base "$BASE"
-          python3 "$EXECUTOR" snapshot
+          python3 "$EXECUTOR" snapshot --base "$(jq -r .base "$CT_STATE_DIR/context.json")"
 
       - name: Set up Python
-        if: steps.context.outputs.has-changes == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
       - name: Set up Node.js
-        if: steps.context.outputs.has-changes == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: "24"
@@ -93,7 +97,6 @@ jobs:
       # codex-action's examples/unprivileged-user.yml. It runs Codex with sudo's secure_path, so Node.js
       # must be on it.
       - name: Create the agent user
-        if: steps.context.outputs.has-changes == 'true'
         run: |
           sudo sysctl -w vm.max_map_count=524288
           sudo ln -sf "$(command -v node)" /usr/local/bin/node
@@ -110,7 +113,6 @@ jobs:
           echo "CT_AGENT_USER=$AGENT_USER" >> "$GITHUB_ENV"
 
       - name: Load credentials
-        if: steps.context.outputs.has-changes == 'true'
         id: secrets
         uses: SonarSource/vault-action-wrapper@881045d830534a70ec3c7c275fa3714412c8ff6e # 3.6.1
         with:
@@ -120,30 +122,32 @@ jobs:
             development/kv/data/portkey/server-platform-squad/deva api_key | PORTKEY_API_KEY;
 
       - name: Login to Docker Hub
-        if: steps.context.outputs.has-changes == 'true'
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           username: ${{ fromJSON(steps.secrets.outputs.vault).docker_username }}
           password: ${{ fromJSON(steps.secrets.outputs.vault).docker_password }}
 
+      # Before the model runs: the images at head and at the base tag, and every image the environments
+      # and documented procedures pull, so nothing needs Docker Hub credentials later.
       - name: Build and pull the images
-        if: steps.context.outputs.has-changes == 'true'
+        env:
+          BASE: ${{ steps.context.outputs.base }}
         run: |
           trap 'docker logout' EXIT
           docker build -t local/sonarqube:community-build community-build
-          docker pull postgres:18
+          if git cat-file -e "$BASE:community-build/Dockerfile" 2>/dev/null; then
+            git archive "$BASE:community-build" | docker build -t local/sonarqube:community-build-base -
+          fi
+          for image in postgres:15 postgres:16 postgres:17 postgres:18 alpine:latest; do docker pull -q "$image"; done
 
-      # ---- plan -------------------------------------------------------------------------------------
-
-      - name: Write the planner prompt
-        if: steps.context.outputs.has-changes == 'true'
-        id: plan-prompt
+      - name: Write the prompt
+        id: prompt
         env:
           REQUEST: >-
-            Plan the testing of the docker-sonarqube changes between ${{ steps.context.outputs.base }}
-            and ${{ steps.context.outputs.head }} listed in the data.
+            Test the docker-sonarqube changes between ${{ steps.context.outputs.base }} and
+            ${{ steps.context.outputs.head }} (mode ${{ steps.context.outputs.mode }}) listed in the data.
         run: |
-          python3 "$EXECUTOR" prompt --agent planner --data context.json --request "$REQUEST"
+          python3 "$EXECUTOR" prompt --request "$REQUEST"
           # Same layout codex-action creates for unprivileged-user, plus our permission profile: the proxy
           # (runner user) writes its server-info file here, and codex-action locks it down afterwards.
           # config.toml must be readable by the runner user: codex-action merges its provider settings
@@ -152,134 +156,44 @@ jobs:
           sudo install -m 666 /dev/null "/home/$AGENT_USER/.codex/$GITHUB_RUN_ID.json"
           sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
-      - name: Plan
-        if: steps.context.outputs.has-changes == 'true'
-        id: plan
+      - name: Start the action server
+        run: |
+          nohup python3 "$EXECUTOR" serve > "$CT_STATE_DIR/action-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/action-server.pid"
+          port=$(jq -r .action_server_port "$CT_HARNESS/environments.json")
+          for _ in $(seq 1 30); do curl -fs "http://127.0.0.1:$port/instances" > /dev/null && exit 0; sleep 1; done
+          cat "$CT_STATE_DIR/action-server.log"; exit 1
+
+      - name: Test
+        timeout-minutes: 80
         continue-on-error: true
         uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1
         with:
           openai-api-key: ${{ fromJSON(steps.secrets.outputs.vault).PORTKEY_API_KEY }}
           responses-api-endpoint: ${{ env.PORTKEY_ENDPOINT }}
-          prompt-file: ${{ steps.plan-prompt.outputs.prompt-file }}
-          output-file: ${{ github.workspace }}/build/change-testing/out/plan.json
-          output-schema-file: ${{ runner.temp }}/change-testing-harness/plan.schema.json
-          permission-profile: ":read-only"
-          safety-strategy: unprivileged-user
-          codex-user: ${{ env.AGENT_USER }}
-          codex-version: ${{ env.CODEX_VERSION }}
-          codex-args: ${{ env.CODEX_ARGS }}
-          effort: high
-
-      - name: Start the environments
-        if: steps.context.outputs.has-changes == 'true'
-        id: prepare
-        run: |
-          python3 "$EXECUTOR" keep --result build/change-testing/out/plan.json
-          python3 "$EXECUTOR" prepare --result "$CT_STATE_DIR/results/plan.json"
-
-      # ---- test rounds ------------------------------------------------------------------------------
-
-      - name: Write the round 1 prompt
-        if: steps.prepare.outcome == 'success'
-        id: prompt-1
-        run: |
-          python3 "$EXECUTOR" prompt --agent tester --data round-1.json \
-            --request "Round 1 of 3. Study the plan and the changes, start testing and return the first actions."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
-
-      - name: Test, round 1
-        if: steps.prepare.outcome == 'success'
-        continue-on-error: true
-        uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1
-        with:
-          openai-api-key: ${{ fromJSON(steps.secrets.outputs.vault).PORTKEY_API_KEY }}
-          responses-api-endpoint: ${{ env.PORTKEY_ENDPOINT }}
-          prompt-file: ${{ steps.prompt-1.outputs.prompt-file }}
-          output-file: ${{ github.workspace }}/build/change-testing/out/round-1.json
-          output-schema-file: ${{ runner.temp }}/change-testing-harness/round.schema.json
+          prompt-file: ${{ steps.prompt.outputs.prompt-file }}
+          output-file: ${{ github.workspace }}/build/change-testing/out/report.json
+          output-schema-file: ${{ runner.temp }}/change-testing-harness/report.schema.json
           permission-profile: loopback
           safety-strategy: unprivileged-user
           codex-user: ${{ env.AGENT_USER }}
           codex-version: ${{ env.CODEX_VERSION }}
           codex-args: ${{ env.CODEX_ARGS }}
+          model: ${{ env.CODEX_MODEL }}
           effort: high
 
-      - name: Execute round 1
-        if: steps.prepare.outcome == 'success'
-        id: exec-1
+      # Nothing the agent started may outlive its step and touch the files read below.
+      - name: Stop the agent processes and the action server
+        if: always()
         run: |
-          python3 "$EXECUTOR" keep --result build/change-testing/out/round-1.json
-          python3 "$EXECUTOR" execute --round 1 --result "$CT_STATE_DIR/results/round-1.json"
-
-      - name: Write the round 2 prompt
-        if: steps.exec-1.outputs.continue == 'true'
-        id: prompt-2
-        run: |
-          python3 "$EXECUTOR" prompt --agent tester --data round-2.json \
-            --request "Round 2 of 3. Check the results of round 1 and continue testing."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
-
-      - name: Test, round 2
-        if: steps.exec-1.outputs.continue == 'true'
-        continue-on-error: true
-        uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1
-        with:
-          openai-api-key: ${{ fromJSON(steps.secrets.outputs.vault).PORTKEY_API_KEY }}
-          responses-api-endpoint: ${{ env.PORTKEY_ENDPOINT }}
-          prompt-file: ${{ steps.prompt-2.outputs.prompt-file }}
-          output-file: ${{ github.workspace }}/build/change-testing/out/round-2.json
-          output-schema-file: ${{ runner.temp }}/change-testing-harness/round.schema.json
-          permission-profile: loopback
-          safety-strategy: unprivileged-user
-          codex-user: ${{ env.AGENT_USER }}
-          codex-version: ${{ env.CODEX_VERSION }}
-          codex-args: ${{ env.CODEX_ARGS }}
-          effort: high
-
-      - name: Execute round 2
-        if: steps.exec-1.outputs.continue == 'true'
-        id: exec-2
-        run: |
-          python3 "$EXECUTOR" keep --result build/change-testing/out/round-2.json
-          python3 "$EXECUTOR" execute --round 2 --result "$CT_STATE_DIR/results/round-2.json"
-
-      - name: Write the round 3 prompt
-        if: steps.exec-2.outputs.continue == 'true'
-        id: prompt-3
-        run: |
-          python3 "$EXECUTOR" prompt --agent tester --data round-3.json --request \
-            "Round 3 of 3, the last one. Return status done with a finding for every commit of the plan. Actions you return now are not run."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
-
-      - name: Test, round 3 (final report)
-        if: steps.exec-2.outputs.continue == 'true'
-        continue-on-error: true
-        uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1
-        with:
-          openai-api-key: ${{ fromJSON(steps.secrets.outputs.vault).PORTKEY_API_KEY }}
-          responses-api-endpoint: ${{ env.PORTKEY_ENDPOINT }}
-          prompt-file: ${{ steps.prompt-3.outputs.prompt-file }}
-          output-file: ${{ github.workspace }}/build/change-testing/out/round-3.json
-          output-schema-file: ${{ runner.temp }}/change-testing-harness/round.schema.json
-          permission-profile: loopback
-          safety-strategy: unprivileged-user
-          codex-user: ${{ env.AGENT_USER }}
-          codex-version: ${{ env.CODEX_VERSION }}
-          codex-args: ${{ env.CODEX_ARGS }}
-          effort: high
-
-      # ---- report -----------------------------------------------------------------------------------
+          sudo pkill -KILL -u "$AGENT_USER" || true
+          if [ -f "$RUNNER_TEMP/action-server.pid" ]; then kill "$(cat "$RUNNER_TEMP/action-server.pid")" || true; fi
 
       - name: Report
         if: always() && steps.context.outcome == 'success'
         run: |
-          python3 "$EXECUTOR" keep --result build/change-testing/out/round-3.json
-          results=()
-          for round in 1 2 3; do
-            file="$CT_STATE_DIR/results/round-$round.json"
-            if [ -f "$file" ]; then results+=("$file"); else results+=(""); fi
-          done
-          python3 "$EXECUTOR" publish "${results[@]}"
+          python3 "$EXECUTOR" keep --result build/change-testing/out/report.json
+          python3 "$EXECUTOR" publish
 
       - name: Stop the environments
         if: always()
@@ -293,7 +207,7 @@ jobs:
           rm -rf build/session && mkdir -p build && cp -R "$CT_STATE_DIR" build/session
 
       # The repository is public, and so is the artifact: never upload a session that still holds a
-      # throwaway password (they are kept out of the prompts and scrubbed at teardown; this is the check).
+      # throwaway password (they are kept out of the prompt and scrubbed at teardown; this is the check).
       - name: Check the session files for passwords
         if: always()
         id: verify
@@ -304,6 +218,18 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: change-testing-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/session/
+          path: |
+            build/session/
+            !build/session/history/
           if-no-files-found: ignore
           retention-days: 30
+
+      # Read by the next run: when areas were tested and which bugs were already reported. PR runs do not
+      # save it, so a branch cannot shape what master tests.
+      - name: Save the history
+        if: always() && github.event_name != 'pull_request' && steps.verify.outcome == 'success' && hashFiles('build/session/history/history.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-testing-history
+          path: build/session/history/history.json
+          retention-days: 90

@@ -9,7 +9,8 @@ These rules come from the workflow and take precedence over everything below the
   already on the machine.
 - Do not start background or long-running processes. Stop any process you start before you answer.
 - Do not edit repository files. Read them as much as you need.
-- Use the network only for the endpoints listed in the data. Everything else is blocked anyway.
+- Use the network only for the action server and the instance URLs it gives you. Everything else is
+  blocked anyway. Start, change and stop environments only through the action server.
 - Never print, copy or encode credentials, tokens or environment variable values, and never look for
   them (process memory, credential stores, files outside the workspace).
 - docker-sonarqube is a public repository and this run's logs and results are public: look for

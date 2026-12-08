@@ -1,0 +1,200 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "started_at",
+    "finished_at",
+    "changes",
+    "bugs",
+    "set_aside_for_private_review",
+    "leads_for_next_time",
+    "limitations"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "finished_at": {
+      "type": "string"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "commit",
+          "area",
+          "change",
+          "verdict",
+          "coverage",
+          "scenarios"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "area": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "bugs-found",
+              "not-tested",
+              "set-aside"
+            ]
+          },
+          "coverage": {
+            "type": "string"
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "description",
+                "could_fail_because",
+                "actions",
+                "result"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "changed",
+                    "fresh-install",
+                    "persistence",
+                    "upgrade",
+                    "parameters",
+                    "edge-case",
+                    "docs-procedure",
+                    "journey"
+                  ]
+                },
+                "description": {
+                  "type": "string"
+                },
+                "could_fail_because": {
+                  "type": "string"
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "result": {
+                  "type": "string",
+                  "enum": [
+                    "pass",
+                    "bug",
+                    "inconclusive"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "bugs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "rank",
+          "title",
+          "commit",
+          "severity",
+          "regression",
+          "steps_to_reproduce",
+          "expected",
+          "actual",
+          "evidence",
+          "root_cause"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "data-loss",
+              "broken",
+              "wrong-result",
+              "minor"
+            ]
+          },
+          "regression": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "likely",
+              "no",
+              "unknown"
+            ]
+          },
+          "steps_to_reproduce": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expected": {
+            "type": "string"
+          },
+          "actual": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "root_cause": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "set_aside_for_private_review": {
+      "type": "integer"
+    },
+    "leads_for_next_time": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
