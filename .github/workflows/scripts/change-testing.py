@@ -471,6 +471,27 @@ class Instance:
             return f"ct-{self.id}"
         return self.compose("ps", "-q", self.env["service"]).stdout.strip()
 
+    def containers(self):
+        if self.env["kind"] == "container":
+            return [f"ct-{self.id}"]
+        return self.compose("ps", "-aq").stdout.split()
+
+    def volumes(self):
+        """Read-only: the project's named volumes and every container's mounts, anonymous volumes included."""
+        if self.env["kind"] == "container":
+            named = docker("volume", "ls", "--filter", f"name=ct-{self.id}-", "--format", "{{.Name}}")
+        else:
+            named = docker("volume", "ls", "--filter", f"label=com.docker.compose.project=ct-{self.id}",
+                           "--format", "{{.Name}}")
+        lines = ["named volumes:", *(named.stdout.split() or ["(none)"]), "", "container mounts:"]
+        for container in self.containers():
+            mounts = docker("inspect", "-f", "{{.Name}} {{range .Mounts}}{{.Type}}:{{.Name}}->{{.Destination}} {{end}}",
+                            container)
+            lines.append((mounts.stdout or mounts.stderr).strip())
+        dangling = docker("volume", "ls", "-qf", "dangling=true")
+        lines += ["", "dangling volumes (no container uses them):", *(dangling.stdout.split() or ["(none)"])]
+        return "\n".join(lines)
+
     def logs(self, tail=400):
         result = docker("logs", "--tail", str(tail), self.container())
         return result.stdout + result.stderr
@@ -639,11 +660,14 @@ class Executor:
                 raise PlanError(f"at most {limits['max_running_instances']} instances can run at once: stop one first")
             if env.get("single_instance") and any(i["environment"] == name for i in running):
                 raise PlanError(f"{name} uses fixed container names: stop its running instance first")
-        elif kind in ("recreate", "restart", "logs", "stop", "set-params", "upgrade"):
+        elif kind in ("recreate", "restart", "logs", "stop", "set-params", "upgrade", "volumes"):
             instance = self.instance(action.get("instance"))
             if kind == "set-params":
                 action["params"] = check_params(instance.env, action.get("params"))
             if kind == "upgrade":
+                if instance.env.get("upgradable", True) is False:
+                    raise PlanError(f"{instance.data['environment']} cannot be upgraded (embedded H2 database): "
+                                    "start compose-sq-with-postgres at base instead")
                 if instance.data["version"] != "base":
                     raise PlanError("upgrade moves an instance started at version base to head")
                 action["params"] = check_params(instance.env, action.get("params"))
@@ -724,6 +748,8 @@ class Executor:
         instance = self.instance(action["instance"])
         if kind == "logs":
             return "ok", instance.logs(), {}
+        if kind == "volumes":
+            return "ok", instance.volumes(), {}
         if kind == "set-params":
             instance.data["params"] = {**instance.data["params"], **action["params"]}
             return "ok", f"parameters now {instance.data['params']}; recreate or upgrade to apply them", {}

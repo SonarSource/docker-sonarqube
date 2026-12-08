@@ -64,7 +64,7 @@
   "environments": {
     "community-build": {
       "kind": "container",
-      "description": "The Community Build image with the embedded database and named volumes for data, extensions and logs. version head is the image built at head, base the one built at the base tag.",
+      "description": "The Community Build image with the embedded H2 database and named volumes for data, extensions and logs. version head is the image built at head, base the one built at the base tag. H2 cannot be upgraded: test upgrades with compose-sq-with-postgres.",
       "images": {
         "head": "local/sonarqube:community-build",
         "base": "local/sonarqube:community-build-base"
@@ -77,7 +77,8 @@
         "data": "/opt/sonarqube/data",
         "extensions": "/opt/sonarqube/extensions",
         "logs": "/opt/sonarqube/logs"
-      }
+      },
+      "upgradable": false
     },
     "compose-sq-with-postgres": {
       "kind": "compose",
@@ -114,13 +115,14 @@
     "start": "{type, id, purpose, environment, version: head|base, params}: start an instance and wait until SonarQube is UP; returns its instance id and URL. It gets a throwaway admin password (credentials file) and a seed project.",
     "recreate": "{type, id, purpose, instance}: remove and recreate the containers, keeping the volumes, and wait until UP.",
     "restart": "{type, id, purpose, instance}: restart the SonarQube container and wait until UP.",
-    "upgrade": "{type, id, purpose, instance, params}: move an instance started at base to head on the same volumes (new files and image), as an existing user would, and wait until UP.",
+    "upgrade": "{type, id, purpose, instance, params}: move an instance started at base to head on the same volumes (new files and image), as an existing user would, and wait until UP. Not for community-build: H2 cannot be upgraded.",
     "set-params": "{type, id, purpose, instance, params}: change the parameters used by the next recreate, upgrade or procedure.",
     "run-procedure": "{type, id, purpose, instance, procedure, substitutions, lines}: run a documented procedure (see procedures) against a Compose instance, with its <placeholders> filled in by substitutions; lines [first, last] (optional) runs only that part of the block, when it holds alternatives. Plain docker compose commands in it reach that instance.",
     "logs": "{type, id, purpose, instance}: the last 400 lines of the SonarQube container log.",
     "stop": "{type, id, purpose, instance}: remove the instance and its volumes, to free memory or start over.",
     "generate": "{type, id, purpose, args}: run agentic-compose-generator/generate.py as the agent user with args (a list of strings; no --out, no --profile) into build/change-testing/generator/<id>/.",
-    "compose-config": "{type, id, purpose, path}: docker compose config --quiet on a generated bundle under build/change-testing/generator/."
+    "compose-config": "{type, id, purpose, path}: docker compose config --quiet on a generated bundle under build/change-testing/generator/.",
+    "volumes": "{type, id, purpose, instance}: the instance's volumes, read-only: the named volumes of its project and the mounts of each container, including anonymous volumes (their names are what documented procedures ask for)."
   },
   "scenario_kinds": {
     "changed": "exercises exactly what the commit changed",

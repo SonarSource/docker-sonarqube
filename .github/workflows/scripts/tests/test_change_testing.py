@@ -204,7 +204,7 @@ def test_start_respects_the_instance_limits(executor):
 
 def test_instance_actions_need_a_running_instance_and_upgrade_starts_at_base(executor):
     base = started(executor)
-    head = started(executor, "community-build", version="head")
+    head = started(executor, version="head")
     gone = started(executor, "community-build", stopped=True)
     assert executor.submit({"id": "u1", "type": "upgrade", "instance": base})["status"] == "queued"
     assert rejected(executor, {"id": "u2", "type": "upgrade", "instance": head}, "started at version base")
@@ -399,3 +399,19 @@ def test_a_procedure_can_run_only_the_alternative_that_applies():
     for lines in ([0, 2], [3, 9], [4, 3], "1-2", [1]):
         with pytest.raises(ct.PlanError, match="lines must be"):
             ct.procedure_command(procedure, {"<a>": "x", "<b>": "y"}, lines)
+
+
+def test_the_embedded_database_image_is_never_upgraded(executor):
+    h2 = started(executor, "community-build", version="base")
+    assert rejected(executor, {"id": "u1", "type": "upgrade", "instance": h2}, "cannot be upgraded")
+
+
+def test_volumes_is_a_read_only_action_on_a_running_instance(executor, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ct, "docker", lambda *args, **kw: calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+    instance = started(executor)
+    assert executor.submit({"id": "v1", "type": "volumes", "instance": instance})["status"] == "queued"
+    status, output, _ = executor.dispatch({"id": "v1", "type": "volumes", "instance": instance})
+    assert status == "ok" and "dangling volumes" in output
+    assert all(args[0] in ("volume", "inspect", "compose") for args in calls)
+    assert not any(word in args for args in calls for word in ("rm", "prune", "create"))

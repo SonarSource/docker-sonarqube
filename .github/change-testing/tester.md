@@ -39,7 +39,11 @@ run Docker yourself.
   read it from `credentials_file`, keyed by instance id, in the command that uses it, for example
   `curl -s -u "admin:$(python3 -c 'import json;print(json.load(open("build/change-testing/credentials.json"))["<instance>"]["password"])')" <url>/api/projects/search`.
   Never copy the password into your notes, findings or evidence, and do not change it.
-- Only the SonarQube web server of each instance is reachable. Its logs come from the `logs` action.
+- Only the SonarQube web server of each instance is reachable. Its logs come from the `logs` action, and
+  its volumes (named, anonymous, dangling) from the `volumes` action, which documented procedures need
+  for their volume placeholders.
+- `community-build` uses the embedded H2 database, which SonarQube does not upgrade: test upgrades from
+  `base` with `compose-sq-with-postgres`.
 - **Changing the instances is the task.** They are disposable and hold no real data: create projects,
   change settings, recreate, upgrade, stop and start over. A read-only session cannot find these bugs.
 
