@@ -145,9 +145,11 @@ jobs:
           python3 "$EXECUTOR" prompt --agent planner --data context.json --request "$REQUEST"
           # Same layout codex-action creates for unprivileged-user, plus our permission profile: the proxy
           # (runner user) writes its server-info file here, and codex-action locks it down afterwards.
+          # config.toml must be readable by the runner user: codex-action merges its provider settings
+          # into it and silently starts from an empty file when it can't read it.
           sudo install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "/home/$AGENT_USER/.codex"
           sudo install -m 666 /dev/null "/home/$AGENT_USER/.codex/$GITHUB_RUN_ID.json"
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 600 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
+          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
       - name: Plan
         if: steps.context.outputs.has-changes == 'true'
@@ -182,7 +184,7 @@ jobs:
         run: |
           python3 "$EXECUTOR" prompt --agent tester --data round-1.json \
             --request "Round 1 of 3. Study the plan and the changes, start testing and return the first actions."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 600 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
+          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
       - name: Test, round 1
         if: steps.prepare.outcome == 'success'
@@ -214,7 +216,7 @@ jobs:
         run: |
           python3 "$EXECUTOR" prompt --agent tester --data round-2.json \
             --request "Round 2 of 3. Check the results of round 1 and continue testing."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 600 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
+          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
       - name: Test, round 2
         if: steps.exec-1.outputs.continue == 'true'
@@ -246,7 +248,7 @@ jobs:
         run: |
           python3 "$EXECUTOR" prompt --agent tester --data round-3.json --request \
             "Round 3 of 3, the last one. Return status done with a finding for every commit of the plan. Actions you return now are not run."
-          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 600 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
+          sudo install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 "$CT_HARNESS/codex-config.toml" "/home/$AGENT_USER/.codex/config.toml"
 
       - name: Test, round 3 (final report)
         if: steps.exec-2.outputs.continue == 'true'
