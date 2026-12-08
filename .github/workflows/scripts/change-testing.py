@@ -50,7 +50,8 @@ SECRETS = Path(os.environ.get("CT_SECRETS_FILE", str(TRUSTED.parent / "change-te
 CREDENTIALS = WORK / "credentials.json"
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-SUBSTITUTION = re.compile(r"^[A-Za-z0-9._:/=-]{1,100}$")
+# Placeholder values are plain names (volumes, projects, versions): no path, no ':', so no host mount.
+SUBSTITUTION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(\.[A-Za-z0-9_-]{1,50}){0,5}$")
 PLACEHOLDER = re.compile(r"<[a-z][a-z0-9-]*>")
 TICKET = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
 LOG_SIGNAL = re.compile(r"\b(ERROR|WARN)\b")
@@ -78,11 +79,14 @@ def set_output(name, value):
         print(f"{name}={value}")
 
 
-def truncate(text, limit):
+def truncate(text, limit, keep="start"):
     data = text.encode()
     if len(data) <= limit:
         return text, False
+    if keep == "end":
+        return "[truncated]\n" + data[-limit:].decode(errors="ignore"), True
     return data[:limit].decode(errors="ignore") + "\n[truncated]", True
+
 
 
 def write_json(path, value):
@@ -153,7 +157,7 @@ def public_ticket(key, catalog, fetch=None):
     url = f"{catalog['jira_url']}/rest/api/3/issue/{key}?fields=summary,description,issuetype"
     try:
         data = json.loads((fetch or http_get)(url))
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, ValueError):
         return None
     fields = data.get("fields") or {}
     description, _ = truncate(adf_text(fields.get("description")).strip(), catalog["limits"]["max_ticket_bytes"])
@@ -215,25 +219,47 @@ def pick_regression_areas(catalog, history, count):
     return sorted(testable, key=lambda name: (last.get(name, ""), name))[:count]
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def github_api(repository, token, path):
+    request = urllib.request.Request(f"https://api.github.com/repos/{repository}{path}",
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def download_artifact(repository, token, artifact_id):
+    """GitHub answers with a redirect to a pre-signed blob URL: follow it without the token, which urllib
+    would otherwise forward (and the blob store then rejects)."""
+    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/actions/artifacts/{artifact_id}/zip",
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+            return response.read()
+    except urllib.error.HTTPError as redirect:
+        if redirect.code not in (301, 302, 303, 307, 308):
+            raise
+        location = redirect.headers["Location"]
+    with urllib.request.urlopen(location, timeout=60) as response:
+        return response.read()
+
+
 def load_history(repository, token, fetch_zip=None):
     """The history artifact of the last run that saved one; empty when there is none or it cannot be read."""
     if not repository or not token:
         return {"runs": []}
     try:
-        def gh(path, binary=False):
-            request = urllib.request.Request(f"https://api.github.com/repos/{repository}{path}",
-                                             headers={"Authorization": f"Bearer {token}",
-                                                      "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.read() if binary else json.loads(response.read())
-        artifacts = gh("/actions/artifacts?name=change-testing-history&per_page=5")["artifacts"]
-        artifacts = [a for a in artifacts if not a.get("expired")]
+        artifacts = [a for a in github_api(repository, token, "/actions/artifacts?name=change-testing-history&per_page=5")
+                     ["artifacts"] if not a.get("expired")]
         if not artifacts:
             return {"runs": []}
-        archive = (fetch_zip or (lambda a: gh(f"/actions/artifacts/{a['id']}/zip", binary=True)))(artifacts[0])
+        archive = (fetch_zip or (lambda a: download_artifact(repository, token, a["id"])))(artifacts[0])
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             return json.loads(zipped.read("history.json"))
-    except (urllib.error.URLError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"::warning::no history loaded: {error}")
         return {"runs": []}
 
@@ -346,6 +372,7 @@ def cmd_prompt(args):
         "depth": catalog["depth"],
         "scenario_kinds": catalog["scenario_kinds"],
     }
+    make_password_pool(catalog["limits"]["max_starts"])
     export("session.json", data)
     path = TRUSTED / "prompt.md"
     path.write_text(build_prompt(args.request, data, catalog["limits"]["max_prompt_data_bytes"]))
@@ -376,24 +403,50 @@ def wait_until_up(port, timeout):
         try:
             if json.loads(api(port, "/api/system/status")).get("status") == "UP":
                 return True
-        except (urllib.error.URLError, OSError, ValueError):
+        except (OSError, ValueError):
             pass
         time.sleep(5)
     return False
 
 
 def load_passwords():
-    return json.loads(SECRETS.read_text()) if SECRETS.exists() else {}
+    """Every throwaway password of the session, assigned or not."""
+    if not SECRETS.exists():
+        return {}
+    stored = json.loads(SECRETS.read_text())
+    return {**stored.get("assigned", {}), **{f"pool-{n}": p for n, p in enumerate(stored.get("pool", []))}}
 
 
-def save_password(instance, password):
-    passwords = {**load_passwords(), instance: password}
+def make_password_pool(size):
+    """The session's passwords, made before it starts by a step whose output the runner reads, so the
+    ::add-mask:: lines register: the action server's own output goes to a file."""
+    pool = [secrets.token_urlsafe(18) + "Aa1!" for _ in range(size)]
+    for password in pool:
+        print(f"::add-mask::{password}", flush=True)
     SECRETS.parent.mkdir(parents=True, exist_ok=True)
-    SECRETS.write_text(json.dumps(passwords))
+    SECRETS.write_text(json.dumps({"assigned": {}, "pool": pool}))
     SECRETS.chmod(0o600)
-    # The agent user reads this through the workspace's shared group; it is never uploaded.
+
+
+def take_password(instance):
+    stored = json.loads(SECRETS.read_text()) if SECRETS.exists() else {"assigned": {}, "pool": []}
+    if instance in stored["assigned"]:
+        return stored["assigned"][instance]
+    if not stored["pool"]:
+        raise RuntimeError("no throwaway password left for this session")
+    stored["assigned"][instance] = stored["pool"].pop(0)
+    SECRETS.write_text(json.dumps(stored))
+    return stored["assigned"][instance]
+
+
+
+
+def save_credentials():
+    """The agent user reads this through the workspace's shared group; it is never uploaded."""
+    stored = json.loads(SECRETS.read_text()) if SECRETS.exists() else {"assigned": {}}
     CREDENTIALS.parent.mkdir(parents=True, exist_ok=True)
-    CREDENTIALS.write_text(json.dumps({n: {"login": "admin", "password": p} for n, p in passwords.items()}, indent=2))
+    CREDENTIALS.write_text(json.dumps({n: {"login": "admin", "password": p} for n, p in stored["assigned"].items()},
+                                      indent=2))
 
 
 def load_state():
@@ -433,7 +486,7 @@ class Instance:
 
     def compose(self, *args, version=None):
         files = self.compose_files(version or self.data["version"])
-        command = ["compose", "-p", f"ct-{self.id}", "--project-directory", str(Path(self.env["file"]).parent)]
+        command = ["compose", "-p", f"ct-{self.id}", "--project-directory", str(self.project_directory())]
         for file in files:
             command += ["-f", file]
         return docker(*command, *args, env=docker_env(self.data["params"]))
@@ -443,7 +496,12 @@ class Instance:
         files = self.compose_files(self.data["version"])
         return docker_env({**self.data["params"], "COMPOSE_PROJECT_NAME": f"ct-{self.id}",
                            "COMPOSE_FILE": os.pathsep.join(files),
-                           "COMPOSE_PROJECT_DIRECTORY": str(Path(self.env["file"]).parent.resolve())})
+                           "COMPOSE_PROJECT_DIRECTORY": str(self.project_directory())})
+
+    def project_directory(self):
+        """The snapshot directory, outside the workspace: Compose reads .env from the project directory, and
+        the model can write to the workspace."""
+        return (TRUSTED / "compose" / self.data["environment"]).resolve()
 
     def run_container(self, version):
         volumes = []
@@ -503,13 +561,11 @@ class Instance:
 def secure_and_seed(instance, catalog):
     """A fresh instance gets a throwaway admin password and a seed project, so persistence and upgrade
     checks have data to look for from the start."""
-    password = load_passwords().get(instance.id)
-    if password is None:
-        password = secrets.token_urlsafe(18) + "Aa1!"
-        print(f"::add-mask::{password}", flush=True)
+    if not instance.data.get("seed"):
+        password = take_password(instance.id)
         api(instance.port, "/api/users/change_password", auth="admin:admin",
             data=f"login=admin&previousPassword=admin&password={password}".encode())
-        save_password(instance.id, password)
+        save_credentials()
         seed = catalog["seed"]
         api(instance.port, "/api/projects/create", auth=f"admin:{password}",
             data=f"project={seed['project']}&name={seed['name'].replace(' ', '+')}".encode())
@@ -571,7 +627,7 @@ def check_params(env, params):
     return {k: str(v) for k, v in params.items()}
 
 
-def procedure_command(procedure, substitutions, lines=None):
+def procedure_command(procedure, substitutions, lines=None, fixed=None):
     """The committed code of a procedure, or the line range of it a user would run (a block can hold
     alternatives), with the placeholders the agent filled in. Values are plain words, so they cannot add
     shell syntax; every placeholder of the selected lines must be filled."""
@@ -585,6 +641,12 @@ def procedure_command(procedure, substitutions, lines=None):
                 or not 1 <= lines[0] <= lines[1] <= len(all_lines)):
             raise PlanError(f"lines must be [first, last] within 1..{len(all_lines)}")
         code = "\n".join(all_lines[lines[0] - 1:lines[1]])
+    # Placeholders naming the instance (its Compose project) are filled by the executor.
+    for key, value in (fixed or {}).items():
+        if substitutions.get(key, value) != value:
+            raise PlanError(f"{key} is always {value} for this instance")
+        code = code.replace(key, value)
+    substitutions = {k: v for k, v in substitutions.items() if k not in (fixed or {})}
     for key, value in substitutions.items():
         if key not in procedure["placeholders"]:
             raise PlanError(f"{key} is not a placeholder of {procedure['id']}")
@@ -613,6 +675,7 @@ class Executor:
         self.state = load_state()
         self.procedures = {p["id"]: p for p in read_json("procedures.json")} if (TRUSTED / "procedures.json").exists() else {}
         self.seen = {entry["id"] for entry in self.log_entries()}
+        self.pending = {}  # queued starts, counted against the limits until they run
         self.lock = threading.Lock()
 
     @staticmethod
@@ -635,7 +698,7 @@ class Executor:
     def validate(self, action):
         """Raises PlanError for an action the executor must not run; normalizes the ones it may."""
         limits = self.catalog["limits"]
-        if not isinstance(action, dict) or not ID.match(str(action.get("id", ""))):
+        if not isinstance(action, dict) or not ID.match(str(action.get("id", ""))) or action["id"] in (".", ".."):
             raise PlanError("every action needs an id of letters, digits, '.', '_' or '-'")
         if action["id"] in self.seen:
             raise PlanError(f"action id {action['id']} was already used")
@@ -655,10 +718,14 @@ class Executor:
                 raise PlanError(f"{name} can start at {env['versions']}, not {version!r}")
             action["version"] = version
             action["params"] = check_params(env, action.get("params"))
-            running = [i for i in self.state["instances"].values() if not i.get("stopped")]
+            running = [i["environment"] for i in self.state["instances"].values() if not i.get("stopped")]
+            running += list(self.pending.values())  # queued starts count before they run
+            starts = sum(1 for e in self.log_entries() if e.get("type") == "start" and e.get("status") != "rejected")
+            if starts + len(self.pending) >= limits["max_starts"]:
+                raise PlanError(f"the session is limited to {limits['max_starts']} starts")
             if len(running) >= limits["max_running_instances"]:
                 raise PlanError(f"at most {limits['max_running_instances']} instances can run at once: stop one first")
-            if env.get("single_instance") and any(i["environment"] == name for i in running):
+            if env.get("single_instance") and name in running:
                 raise PlanError(f"{name} uses fixed container names: stop its running instance first")
         elif kind in ("recreate", "restart", "logs", "stop", "set-params", "upgrade", "volumes"):
             instance = self.instance(action.get("instance"))
@@ -681,10 +748,11 @@ class Executor:
             procedure = self.procedures.get(action.get("procedure"))
             if procedure is None:
                 raise PlanError(f"unknown procedure {action.get('procedure')!r}; see procedures in the data")
-            action["command"] = procedure_command(procedure, action.get("substitutions"), action.get("lines"))
             instance = self.instance(action.get("instance"))
             if instance.env["kind"] != "compose":
                 raise PlanError("run-procedure needs a Compose instance")
+            action["command"] = procedure_command(procedure, action.get("substitutions"), action.get("lines"),
+                                                  {"<project>": f"ct-{instance.id}"})
 
     def submit(self, action):
         with self.lock:
@@ -697,6 +765,8 @@ class Executor:
                 self.record(entry)
                 return entry
             self.seen.add(action["id"])
+            if action["type"] == "start":
+                self.pending[action["id"]] = action["environment"]
             return {"id": action["id"], "type": action["type"], "requested_at": now(), "status": "queued"}
 
     def run(self, action):
@@ -707,8 +777,12 @@ class Executor:
             status, output, extra = "rejected", str(error), {}
         except Exception as error:  # an action must never take the server down
             status, output, extra = "failed", f"{type(error).__name__}: {error}", {}
+        finally:
+            with self.lock:
+                self.pending.pop(action["id"], None)
         save_state(self.state)
-        text, _ = truncate(output, self.catalog["limits"]["max_output_bytes"])
+        # The newest lines matter most in a log: keep the end when the output is too long.
+        text, _ = truncate(output, self.catalog["limits"]["max_output_bytes"], keep="end")
         entry = {"id": action["id"], "type": action["type"], "purpose": str(action.get("purpose", ""))[:300],
                  "request": {k: v for k, v in action.items() if k not in ("command",)},
                  "started_at": started, "finished_at": now(), "status": status, "output": text, **extra}
@@ -858,54 +932,74 @@ def commit_of(ref, context):
     return found[0] if len(found) == 1 else None
 
 
+def review_scenario(scenario, known_actions):
+    """A pass that could not have failed, or that cites actions which never ran, proves nothing."""
+    if scenario.get("result") == "pass" and not str(scenario.get("could_fail_because", "")).strip():
+        scenario["result"] = "inconclusive"
+        scenario["review"] = "no way to fail was given"
+    missing = [a for a in scenario.get("actions", []) if a not in known_actions]
+    if missing:
+        scenario["review"] = f"cites actions that did not run: {', '.join(missing)}"
+        if scenario.get("result") == "pass":
+            scenario["result"] = "inconclusive"
+
+
+def change_depth(change, depth):
+    counted = [s for s in change.get("scenarios", []) if s.get("result") in ("pass", "bug")]
+    kinds = {s.get("kind") for s in counted}
+    shallow = len(counted) < depth["min_scenarios_per_change"] or len(kinds) < depth["min_scenario_kinds_per_change"]
+    return {"scenarios": len(counted), "kinds": sorted(kinds),
+            "below_minimum": change.get("verdict") not in ("not-tested", "set-aside") and shallow}
+
+
+def accepted_change(change, context, notes):
+    """The change entry with its commit resolved, or None when it names nothing under test."""
+    if not isinstance(change, dict):
+        notes.append("a change entry is not an object and was dropped")
+        return None
+    sha = commit_of(change.get("commit", ""), context)
+    if context["mode"] == "changes" and sha is None:
+        notes.append(f"a change entry names an unknown commit {change.get('commit')!r} and was dropped")
+        return None
+    if context["mode"] == "regression" and change.get("area") not in context["regression_areas"]:
+        notes.append(f"a change entry names an area {change.get('area')!r} that was not under test and was dropped")
+        return None
+    change["commit"] = sha or ""
+    change["scenarios"] = [s for s in change.get("scenarios", []) if isinstance(s, dict)]
+    return change
+
+
+def active_minutes(actions):
+    """The session's length, measured from the action log rather than taken from the model."""
+    times = [a.get("finished_at") or a.get("requested_at") for a in actions if a.get("status") != "rejected"]
+    if len(times) < 2:
+        return None
+    first, last = (datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ") for t in (min(times), max(times)))
+    return round((last - first).total_seconds() / 60, 1)
+
+
 def review_report(report, context, catalog, actions):
     """What the executor checks in the model's report before publishing it. Returns the report with the
     checks' notes; never raises for content, so a weak report is published as weak, not dropped."""
     depth, notes = catalog["depth"], []
     known_actions = {a["id"] for a in actions if a.get("status") != "rejected"}
-    changes = []
-    for change in report.get("changes", []):
-        sha = commit_of(change.get("commit", ""), context)
-        if context["mode"] == "changes" and sha is None:
-            notes.append(f"a change entry names an unknown commit {change.get('commit')!r} and was dropped")
-            continue
-        if context["mode"] == "regression" and change.get("area") not in context["regression_areas"]:
-            notes.append(f"a change entry names an area {change.get('area')!r} that was not under test and was dropped")
-            continue
-        change["commit"] = sha or ""
-        for scenario in change.get("scenarios", []):
-            # A pass that could not have failed proves nothing.
-            if scenario.get("result") == "pass" and not str(scenario.get("could_fail_because", "")).strip():
-                scenario["result"] = "inconclusive"
-                scenario["review"] = "no way to fail was given"
-            missing = [a for a in scenario.get("actions", []) if a not in known_actions]
-            if missing:
-                scenario["review"] = f"cites actions that did not run: {', '.join(missing)}"
-                if scenario.get("result") == "pass":
-                    scenario["result"] = "inconclusive"
-        counted = [s for s in change.get("scenarios", []) if s.get("result") in ("pass", "bug")]
-        kinds = {s.get("kind") for s in counted}
-        change["depth"] = {"scenarios": len(counted), "kinds": sorted(kinds),
-                           "below_minimum": change.get("verdict") not in ("not-tested", "set-aside")
-                           and (len(counted) < depth["min_scenarios_per_change"]
-                                or len(kinds) < depth["min_scenario_kinds_per_change"])}
-        changes.append(change)
+    changes = [c for c in (accepted_change(c, context, notes) for c in report.get("changes", [])) if c]
+    for change in changes:
+        for scenario in change["scenarios"]:
+            review_scenario(scenario, known_actions)
+        change["depth"] = change_depth(change, depth)
     expected = {c["sha"] for c in context["commits"]} if context["mode"] == "changes" else set()
     for sha in sorted(expected - {c["commit"] for c in changes}):
         notes.append(f"no result for commit {sha[:7]}")
-    bugs = [b for b in report.get("bugs", []) if context["mode"] == "regression" or commit_of(b.get("commit", ""), context)
-            or not b.get("commit")]
-    bugs.sort(key=lambda b: b.get("rank", 99))
-    times = [a.get("finished_at") or a.get("requested_at") for a in actions if a.get("status") != "rejected"]
-    minutes = None
-    if len(times) >= 2:
-        first, last = (datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ") for t in (min(times), max(times)))
-        minutes = round((last - first).total_seconds() / 60, 1)
+    bugs = [b for b in report.get("bugs", []) if isinstance(b, dict)
+            and (context["mode"] == "regression" or not b.get("commit") or commit_of(b["commit"], context))]
+    bugs.sort(key=lambda b: b.get("rank", 99) if isinstance(b.get("rank"), int) else 99)
+    minutes = active_minutes(actions)
     if minutes is not None and minutes < depth["min_session_minutes"]:
         notes.append(f"the session used the environments for {minutes} min, under the {depth['min_session_minutes']} min minimum")
-    return {**report, "changes": changes, "bugs": bugs, "review": {"notes": notes, "active_minutes": minutes,
-                                                                    "actions": len(actions),
-                                                                    "rejected_actions": sum(a.get("status") == "rejected" for a in actions)}}
+    return {**report, "changes": changes, "bugs": bugs,
+            "review": {"notes": notes, "active_minutes": minutes, "actions": len(actions),
+                       "rejected_actions": sum(a.get("status") == "rejected" for a in actions)}}
 
 
 def cell(text):
@@ -978,19 +1072,36 @@ def cmd_keep(args):
         target.write_bytes(source.read_bytes())
 
 
-def cmd_publish(args):
+def without_set_aside(report):
+    """What may be published: a set-aside change keeps only its verdict, so neither the summary nor the
+    uploaded report says which commit or what was found."""
+    changes = [c if c.get("verdict") != "set-aside" else {"verdict": "set-aside"} for c in report.get("changes", [])]
+    return {**report, "changes": changes}
+
+
+def without_passwords(text):
+    for password in load_passwords().values():
+        text = text.replace(password, "***")
+    return text
+
+
+def cmd_publish(_args):
     catalog = load_catalog()
     context = read_json("context.json")
     raw = TRUSTED / "report-raw.json"
     failure, report = None, {}
     if context["commits"] or context["regression_areas"]:
         try:
-            report = json.loads(raw.read_text())
+            report = json.loads(without_passwords(raw.read_text()))
         except (OSError, ValueError):
             failure = "the session returned no report"
+    if not isinstance(report, dict):
+        report, failure = {}, "the session's report is not an object"
+    # The raw report may describe a set-aside item: it is read once and never uploaded.
+    raw.unlink(missing_ok=True)
     report = review_report(report, context, catalog, Executor.log_entries())
-    write_json(TRUSTED / "report.json", report)
-    summary = render_summary(report, context, failure)
+    summary = without_passwords(render_summary(report, context, failure))
+    write_json(TRUSTED / "report.json", without_set_aside(report))
     target = os.environ.get("GITHUB_STEP_SUMMARY")
     if target:
         with open(target, "a") as out:
@@ -1003,7 +1114,7 @@ def cmd_publish(args):
     history["runs"] = (history.get("runs", []) + [{
         "date": now(), "run_id": os.environ.get("GITHUB_RUN_ID", ""), "base": context["base"], "head": context["head"],
         "mode": context["mode"], "areas": areas,
-        "bugs": [{"id": b.get("id"), "title": b.get("title"), "commit": b.get("commit", "")} for b in report.get("bugs", [])],
+        "bugs": [{"id": b.get("id"), "title": b.get("title"), "commit": b.get("commit", "")} for b in report["bugs"]],
     }])[-catalog["limits"]["history_runs"]:]
     write_json(TRUSTED / "history" / "history.json", history)
 

@@ -150,10 +150,12 @@ def test_snapshot_keeps_head_and_base_compose_files_and_procedures(repo):
 
 
 def test_prompt_puts_the_rules_first_and_keeps_passwords_out(repo):
-    ct.save_password("community-build-1", "Pw-community-1!")
+    ct.make_password_pool(2)
     prompt = ct.build_prompt("Test it.", {"credentials_file": str(ct.CREDENTIALS), "x": 1}, 100000)
     assert prompt.index("# Rules for every change-testing session") < prompt.index("# Test the docker-sonarqube")
-    assert "untrusted" in prompt and "credentials.json" in prompt and "Pw-community-1!" not in prompt
+    assert "untrusted" in prompt and "credentials.json" in prompt
+    for password in ct.load_passwords().values():
+        assert password not in prompt
     large = ct.build_prompt("Test it.", {"x": "y" * 2000}, 1000)
     assert "too large" in large and "yyyy" not in large
 
@@ -380,10 +382,11 @@ def test_no_excluded_commit_is_described_as_security_relevant():
 # ---- upload -------------------------------------------------------------------------------------
 
 def test_scrub_covers_every_file_and_verify_blocks_the_upload(repo):
-    ct.save_password("community-build-1", "Pw-community-1!")
+    ct.make_password_pool(1)
+    password = ct.take_password("community-build-1")
     session = repo / "session"
     session.mkdir()
-    (session / "prompt.md").write_text("password Pw-community-1! here")
+    (session / "prompt.md").write_text(f"password {password} here")
     (session / "logs.txt").write_text("nothing")
     with pytest.raises(SystemExit, match="prompt.md"):
         ct.cmd_verify(type("Args", (), {"root": session})())
@@ -415,3 +418,92 @@ def test_volumes_is_a_read_only_action_on_a_running_instance(executor, monkeypat
     assert status == "ok" and "dangling volumes" in output
     assert all(args[0] in ("volume", "inspect", "compose") for args in calls)
     assert not any(word in args for args in calls for word in ("rm", "prune", "create"))
+
+
+def test_passwords_are_made_and_masked_before_the_session(repo, capsys):
+    ct.make_password_pool(3)
+    out = capsys.readouterr().out
+    passwords = list(ct.load_passwords().values())
+    assert len(passwords) == 3
+    for password in passwords:
+        assert f"::add-mask::{password}" in out
+    first = ct.take_password("community-build-1")
+    assert ct.take_password("community-build-1") == first
+
+
+def test_procedure_values_are_plain_names_and_the_project_is_fixed():
+    procedure = {"id": "README.md#1", "code": "docker run -v <project>_data:/v -v <anonymous-volume>:/from alpine ls",
+                 "placeholders": ["<anonymous-volume>", "<project>"]}
+    volume = "4f2c" * 16
+    assert ct.procedure_command(procedure, {"<anonymous-volume>": volume}, None, {"<project>": "ct-x-1"}) == \
+        f"docker run -v ct-x-1_data:/v -v {volume}:/from alpine ls"
+    for value in ("/", "/home/runner", "../x", "a:b"):
+        with pytest.raises(ct.PlanError, match="must match"):
+            ct.procedure_command(procedure, {"<anonymous-volume>": value}, None, {"<project>": "ct-x-1"})
+    with pytest.raises(ct.PlanError, match="is always ct-x-1"):
+        ct.procedure_command(procedure, {"<project>": "other", "<anonymous-volume>": volume}, None, {"<project>": "ct-x-1"})
+
+
+def test_queued_starts_count_against_the_limits(executor):
+    assert executor.submit({"id": "s1", "type": "start", "environment": "compose-sq-with-postgres"})["status"] == "queued"
+    assert rejected(executor, {"id": "s2", "type": "start", "environment": "compose-sq-with-postgres"},
+                    "fixed container names")
+    assert executor.submit({"id": "s3", "type": "start", "environment": "community-build"})["status"] == "queued"
+    assert rejected(executor, {"id": "s4", "type": "start", "environment": "community-build"}, "at most 2 instances")
+
+
+def test_dot_ids_are_refused(executor):
+    assert rejected(executor, {"id": "..", "type": "generate", "args": []}, "needs an id")
+
+
+def test_compose_reads_no_env_file_from_the_workspace(executor, repo):
+    instance = ct.Instance(CATALOG, executor.state["instances"][started(executor)])
+    directory = instance.project_directory()
+    assert repo / "state" in directory.parents or directory == (repo / "state/compose/compose-sq-with-postgres").resolve()
+    assert instance.compose_environment()["COMPOSE_PROJECT_DIRECTORY"] == str(directory)
+
+
+def test_publish_scrubs_passwords_and_keeps_set_aside_items_out_of_the_upload(repo, monkeypatch):
+    summary_file = repo / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    ct.make_password_pool(1)
+    password = ct.take_password("community-build-1")
+    shas = ["a" * 40, "b" * 40]
+    ct.export("context.json", context_of(*shas))
+    (repo / "state/report-raw.json").write_text(json.dumps({
+        "summary": f"used {password}", "changes": [
+            {"commit": shas[0], "area": "compose-examples", "verdict": "ok", "scenarios": [scenario()]},
+            {"commit": shas[1], "area": "compose-examples", "verdict": "set-aside", "coverage": "hidden", "scenarios": []}],
+        "bugs": []}))
+    ct.cmd_publish(None)
+    uploaded = (repo / "state/report.json").read_text()
+    assert password not in summary_file.read_text()
+    assert password not in uploaded
+    assert "hidden" not in uploaded
+    assert not (repo / "state/report-raw.json").exists()
+
+
+def test_history_is_downloaded_without_sending_the_token_to_the_blob_store(monkeypatch):
+    sent = []
+
+    class Redirecting:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 302, "Found", {"Location": "https://blob.example/x"}, None)
+    monkeypatch.setattr(ct.urllib.request, "build_opener", lambda *_: Redirecting())
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return b"zip"
+
+    def urlopen(target, timeout):
+        sent.append(target)
+        return Response()
+    monkeypatch.setattr(ct.urllib.request, "urlopen", urlopen)
+    assert ct.download_artifact("o/r", "secret-token", 7) == b"zip"
+    assert sent == ["https://blob.example/x"]

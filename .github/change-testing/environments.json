@@ -156,6 +156,7 @@
     "max_prompt_data_bytes": 300000,
     "max_diff_bytes_per_commit": 60000,
     "max_ticket_bytes": 4000,
-    "history_runs": 30
+    "history_runs": 30,
+    "max_starts": 12
   }
 }
