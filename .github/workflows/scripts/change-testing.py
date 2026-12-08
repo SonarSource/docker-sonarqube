@@ -554,8 +554,9 @@ def cmd_publish(args):
 
 
 def scrub(passwords):
-    """The admin passwords die with the instances, but the session files are uploaded as an artifact."""
-    for path in [*TRUSTED.rglob("*.json"), *WORK.rglob("*.json")]:
+    """The admin passwords die with the instances, but the session files are uploaded as an artifact.
+    Only the trusted directory is uploaded; the workspace copies belong partly to the agent user."""
+    for path in TRUSTED.rglob("*.json"):
         text = path.read_text()
         for password in passwords:
             text = text.replace(password, "***")
