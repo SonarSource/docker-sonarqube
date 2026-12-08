@@ -13,7 +13,7 @@ on:
         description: 'SonarQube Server version with its build number (e.g., 2026.5.8.137012)'
         required: true
       jira_key:
-        description: 'Jira release ticket key (e.g., REL-5204)'
+        description: 'Jira ticket of the Docker images release (e.g., SONAR-33699)'
         required: true
       dry_run:
         description: 'Prepare the bump commit without pushing it or opening the PR'
@@ -62,8 +62,8 @@ jobs:
           else
             base="release/${line}"
           fi
-          if ! [[ "$JIRA_KEY" =~ ^REL-[0-9]+$ ]]; then
-            echo "::error::jira_key '${JIRA_KEY}' does not match REL-N"
+          if ! [[ "$JIRA_KEY" =~ ^(SONAR|REL)-[0-9]+$ ]]; then
+            echo "::error::jira_key '${JIRA_KEY}' does not match SONAR-N or REL-N"
             exit 1
           fi
           if ! gh api "repos/${GITHUB_REPOSITORY}/branches/${base}" --silent 2>/dev/null; then
