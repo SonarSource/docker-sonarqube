@@ -16,7 +16,7 @@ Release of a new version of the official SonarQube Server Docker images is made 
 
 ## Prepare the version bump PR
 
-Use the intended `release/X.Y` branch for a release from a maintained release line, rather than assuming `master` is the source. Use `master` for releases prepared there. For Community Build, use the automation described below.
+Use the intended `release/X.Y` branch for a release from a maintained release line, rather than assuming `master` is the source. Use `master` for releases prepared there. For SonarQube Server and Community Build, use the automation described below.
 
 Check `baseBranches` and the matching rules in [renovate.json5](renovate.json5) before relying on Renovate. The current configuration lists selected release branches (`release/2025.1` and `release/2025.4`), not every `release/X.Y` branch. Where configured, select `docker-sonarqube` in the [Mend developer portal](https://developer.mend.io/) and use **Actions > Run Renovate Scan** after the binaries become available. If Renovate does not cover the intended branch or version locations, open a manual bump PR against that branch.
 
@@ -26,6 +26,15 @@ For a commercial release, review and update these locations together:
 - `versions.current` in `.github/github_env.yaml`. For an LTA release, update it on the corresponding LTA release branch. Nightly builds can fail until the public images become available.
 - Applicable version defaults in `agentic-compose-generator/default-images.json`.
 - Applicable image tags in `example-compose-files/`.
+
+### SonarQube Server automation
+
+Use [SonarQube Server Version Bump](.github/workflows/server-version-bump.yml). The SonarQube Release workflow in `sonar-enterprise` triggers it with the `sonarqube-server-released` repository dispatch once a SonarQube Server version is released. The dispatch passes `server_version` (with the build number) and the `jira_key` of the `Release SonarQube Server X.Y.Z Docker images` ticket. You can also run it manually: a manual run defaults to `dry_run`, which prepares the commit without pushing it.
+
+- It opens the PR against `master` for a new minor version (X.Y.0), and against `release/X.Y` for a patch. A patch fails until `release/X.Y` exists: cut it from `master` after the X.Y.0 release, then re-run the workflow.
+- [bump-server-version.py](.github/workflows/scripts/bump-server-version.py) updates the commercial locations listed above. In `agentic-compose-generator/default-images.json` it updates only the `sonarqube` image; the agentic and MCP image tags stay unchanged.
+- The PR is titled `<JIRA> Release SonarQube Server X.Y.Z`, from the branch `task/<JIRA>-release-sonarqube-server-X.Y.Z`. The workflow does nothing when the branch is already on the version, or when an open PR to that branch has a title ending with `Release SonarQube Server X.Y.Z`. Give a manual PR that same title, so the workflow and the manual PR don't duplicate each other.
+- It does not touch `.trivyignore.yaml`. Review the Trivy scan of the new images and update the file in the PR if needed, as described in [Handle base-image scan findings](#handle-base-image-scan-findings).
 
 ### Community Build automation
 
