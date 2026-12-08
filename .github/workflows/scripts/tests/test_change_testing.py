@@ -51,7 +51,7 @@ def test_collect_keeps_only_changes_outside_ci(repo):
 
 
 def test_collect_skips_denylisted_commits(repo):
-    sha = commit(repo, "agentic-compose-generator/generate.py", "x\n", "hardening")
+    sha = commit(repo, "agentic-compose-generator/generate.py", "x\n", "excluded")
     catalog = {**CATALOG, "excluded_commits": {sha: "out of scope"}}
     context = ct.collect(catalog, "1.0", "HEAD")
     assert context["commits"] == []
@@ -232,3 +232,33 @@ def test_commands_built_from_model_input_run_as_the_agent_user(monkeypatch):
     assert command[:5] == ["sudo", "-n", "-u", "codex-agent", "-H"]
     assert "env" in command and "-i" in command and command[-2:] == ["python3", "generate.py"]
     assert env is None
+
+
+def test_passwords_stay_out_of_the_state_and_the_prompt(repo, monkeypatch):
+    monkeypatch.setattr(ct, "SECRETS", repo / "secrets.json")
+    monkeypatch.setattr(ct, "HARNESS", HARNESS)
+    ct.save_password("community-build", "Pw-community-1!")
+    assert json.loads((repo / ct.CREDENTIALS).read_text())["community-build"]["password"] == "Pw-community-1!"
+    data = {"environments": {"community-build": {"admin": {"login": "admin",
+                                                           "credentials_file": str(ct.CREDENTIALS)}}}}
+    prompt = ct.build_prompt("tester", "Round 1", "round-1.json", data, 100000)
+    assert "Pw-community-1!" not in prompt and "credentials.json" in prompt
+
+
+def test_scrub_covers_every_file_and_verify_blocks_the_upload(repo, monkeypatch):
+    monkeypatch.setattr(ct, "SECRETS", repo / "secrets.json")
+    ct.save_password("community-build", "Pw-community-1!")
+    session = repo / "session"
+    session.mkdir()
+    (session / "prompt.md").write_text("password Pw-community-1! here")
+    (session / "logs.txt").write_text("nothing")
+    with pytest.raises(SystemExit, match="prompt.md"):
+        ct.cmd_verify(type("Args", (), {"root": session})())
+    ct.scrub(ct.load_passwords().values(), session)
+    assert (session / "prompt.md").read_text() == "password *** here"
+    ct.cmd_verify(type("Args", (), {"root": session})())
+
+
+def test_no_excluded_commit_is_described_as_security_relevant():
+    for reason in CATALOG["excluded_commits"].values():
+        assert "secur" not in reason.lower()

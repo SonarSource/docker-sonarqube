@@ -7,7 +7,7 @@
     ".gitignore"
   ],
   "excluded_commits": {
-    "fe984988ea098d60ad5badae6953e050b53daaaf": "security hardening, out of scope on a public repository"
+    "fe984988ea098d60ad5badae6953e050b53daaaf": "out of scope for this workflow"
   },
   "environments": {
     "community-build": {

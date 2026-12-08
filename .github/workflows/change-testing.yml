@@ -64,6 +64,7 @@ jobs:
           {
             echo "CT_HARNESS=$harness"
             echo "CT_STATE_DIR=$RUNNER_TEMP/change-testing-state"
+            echo "CT_SECRETS_FILE=$RUNNER_TEMP/change-testing-secrets.json"
             echo "EXECUTOR=$harness/executor.py"
           } >> "$GITHUB_ENV"
 
@@ -291,8 +292,15 @@ jobs:
           test -n "$CT_STATE_DIR" || exit 0
           rm -rf build/session && mkdir -p build && cp -R "$CT_STATE_DIR" build/session
 
-      - name: Save the session
+      # The repository is public, and so is the artifact: never upload a session that still holds a
+      # throwaway password (they are kept out of the prompts and scrubbed at teardown; this is the check).
+      - name: Check the session files for passwords
         if: always()
+        id: verify
+        run: test ! -d build/session || python3 "$EXECUTOR" verify build/session
+
+      - name: Save the session
+        if: always() && steps.verify.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: change-testing-${{ github.run_id }}-${{ github.run_attempt }}

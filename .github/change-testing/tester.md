@@ -21,8 +21,10 @@ round with a fresh memory: the data is all you know.
 
 - `context`: the commits under test, with their diffs (`git show <sha>` for the full diff).
 - `plan`: the tests and the commits that are not testable.
-- `environments`: per running environment, its `url` on loopback, whether it came `up`, the admin login
-  and password of this throwaway instance, and the `ERROR`/`WARN` lines of its startup log. The
+- `environments`: per running environment, its `url` on loopback, whether it came `up`, where to read the
+  admin login and password of this throwaway instance (`credentials_file`, keyed by environment name), and
+  the `ERROR`/`WARN` lines of its startup log. Read the password from that file in the command that uses
+  it; never copy it into your notes, findings or evidence. The
   `generator` environment has nothing running.
 - `fixtures`: directories prepared for the generator's `--custom-ca-dir` (empty, without a CA, with a CA).
 - `actions`: what you may ask the executor to do between rounds.

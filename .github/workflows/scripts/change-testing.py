@@ -32,6 +32,10 @@ TRUSTED = Path(os.environ.get("CT_STATE_DIR", "build/change-testing-state"))
 WORK = Path("build/change-testing")
 GENERATOR_DIR = WORK / "generator"
 STATE = TRUSTED / "state.json"
+# The throwaway admin passwords: never in the prompts, the data or the uploaded state. The trusted copy lives
+# outside CT_STATE_DIR (which is uploaded); the agent reads its own copy in the workspace, never uploaded.
+SECRETS = Path(os.environ.get("CT_SECRETS_FILE", str(TRUSTED.parent / "change-testing-secrets.json")))
+CREDENTIALS = WORK / "credentials.json"
 VERDICTS = ("bug", "pass", "not_testable", "needs_private_review")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -286,6 +290,20 @@ def make_fixtures():
     return {name: str(root / name) for name in ("empty-ca-dir", "no-ca-dir", "ca-dir")}
 
 
+def load_passwords():
+    return json.loads(SECRETS.read_text()) if SECRETS.exists() else {}
+
+
+def save_password(name, password):
+    passwords = {**load_passwords(), name: password}
+    SECRETS.parent.mkdir(parents=True, exist_ok=True)
+    SECRETS.write_text(json.dumps(passwords))
+    SECRETS.chmod(0o600)
+    # The agent user reads this through the workspace's shared group; it is never uploaded.
+    CREDENTIALS.parent.mkdir(parents=True, exist_ok=True)
+    CREDENTIALS.write_text(json.dumps({n: {"login": "admin", "password": p} for n, p in passwords.items()}, indent=2))
+
+
 def cmd_prepare(args):
     catalog = load_catalog()
     context = read_json("context.json")
@@ -302,15 +320,15 @@ def cmd_prepare(args):
         started.append(name)
         write_json(STATE, {"started": started, "endpoints": endpoints})
         up = wait_until_up(env["port"], catalog["limits"]["startup_timeout_seconds"])
-        password = None
         if up:
             # A throwaway admin password for a throwaway instance; the agent needs it.
             password = secrets.token_urlsafe(18) + "Aa1!"
             print(f"::add-mask::{password}")
             api(env["port"], "/api/users/change_password", auth="admin:admin",
                 data=f"login=admin&previousPassword=admin&password={password}".encode())
+            save_password(name, password)
         endpoints[name] = {"kind": env["kind"], "url": f"http://127.0.0.1:{env['port']}", "up": up,
-                           "admin": {"login": "admin", "password": password},
+                           "admin": {"login": "admin", "credentials_file": str(CREDENTIALS)} if up else None,
                            "startup_log_signals": log_excerpt(name, catalog)}
         write_json(STATE, {"started": started, "endpoints": endpoints})
     GENERATOR_DIR.mkdir(parents=True, exist_ok=True)
@@ -553,14 +571,31 @@ def cmd_publish(args):
         sys.stdout.write(summary)
 
 
-def scrub(passwords):
+def scrub(passwords, root=None):
     """The admin passwords die with the instances, but the session files are uploaded as an artifact.
     Only the trusted directory is uploaded; the workspace copies belong partly to the agent user."""
-    for path in TRUSTED.rglob("*.json"):
-        text = path.read_text()
+    for path in Path(root or TRUSTED).rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        cleaned = data
         for password in passwords:
-            text = text.replace(password, "***")
-        path.write_text(text)
+            cleaned = cleaned.replace(password.encode(), b"***")
+        if cleaned != data:
+            path.write_bytes(cleaned)
+
+
+def leaks(passwords, root):
+    """Files under root that still contain one of the passwords."""
+    return sorted(str(path.relative_to(root)) for path in Path(root).rglob("*") if path.is_file()
+                  and any(password.encode() in path.read_bytes() for password in passwords))
+
+
+def cmd_verify(args):
+    found = leaks(load_passwords().values(), args.root)
+    if found:
+        raise SystemExit("not uploading, a throwaway password is still in: " + ", ".join(found))
+    print(f"no throwaway password in {args.root}")
 
 
 def cmd_teardown(_args):
@@ -579,8 +614,7 @@ def cmd_teardown(_args):
             docker(*compose_args(name, catalog), "down", "-v")
         else:
             docker("rm", "-f", f"ct-{name}")
-    scrub([e["admin"]["password"] for e in state.get("endpoints", {}).values()
-           if e.get("admin", {}).get("password")])
+    scrub(load_passwords().values())
 
 
 def main(argv=None):
@@ -601,11 +635,12 @@ def main(argv=None):
     prompt_parser.add_argument("--data", required=True, help="trusted data-file name, e.g. round-1.json")
     prompt_parser.add_argument("--request", required=True)
     sub.add_parser("keep").add_argument("--result", required=True)
+    sub.add_parser("verify").add_argument("root", help="directory about to be uploaded")
     args = parser.parse_args(argv)
     try:
         {"collect": cmd_collect, "snapshot": cmd_snapshot, "prompt": cmd_prompt, "keep": cmd_keep,
          "prepare": cmd_prepare, "execute": cmd_execute, "publish": cmd_publish,
-         "teardown": cmd_teardown}[args.command](args)
+         "teardown": cmd_teardown, "verify": cmd_verify}[args.command](args)
     except PlanError as error:
         raise SystemExit(f"rejected model result: {error}")
 
