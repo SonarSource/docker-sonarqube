@@ -65,3 +65,24 @@ vulnerabilities:
       eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-07 (last
       pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33699.
     expired_at: 2026-12-14
+  - id: CVE-2026-124851
+    statement: >-
+      Owner: carmine.vassallo@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu published the
+      fix on 2026-12-07, but the base image (last updated 2026-12-04) still ships the affected
+      version. Tracked in SONAR-33730; remove once the base image ships the fixed package.
+    expired_at: 2026-12-23
+  - id: CVE-2026-141595
+    statement: >-
+      Owner: carmine.vassallo@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu published the
+      fix on 2026-12-07, but the base image (last updated 2026-12-04) still ships the affected
+      version. Tracked in SONAR-33730; remove once the base image ships the fixed package.
+    expired_at: 2026-12-23
+  - id: CVE-2026-141596
+    statement: >-
+      Owner: carmine.vassallo@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu published the
+      fix on 2026-12-07, but the base image (last updated 2026-12-04) still ships the affected
+      version. Tracked in SONAR-33730; remove once the base image ships the fixed package.
+    expired_at: 2026-12-23
