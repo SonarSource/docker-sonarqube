@@ -894,11 +894,19 @@ class Executor:
             up = instance.up()
             return (*wait_and_report(instance, catalog, down.stdout + down.stderr + up.stdout + up.stderr), {})
         if kind == "upgrade":
+            # The state follows the containers: if head does not start, base is brought back as it was, so
+            # the upgrade can be retried and is never taken for the release under test.
+            before = {"version": instance.data["version"], "params": dict(instance.data["params"])}
             down = instance.down(keep_volumes=True)
-            instance.data["version"] = "head"
-            instance.data["params"] = {**instance.data["params"], **action["params"]}
+            instance.data.update(version="head", params={**instance.data["params"], **action["params"]})
             up = instance.up()
-            return (*wait_and_report(instance, catalog, down.stdout + down.stderr + up.stdout + up.stderr), {})
+            output = down.stdout + down.stderr + up.stdout + up.stderr
+            if up.returncode:
+                instance.down(keep_volumes=True)
+                instance.data.update(before)
+                back = instance.up()
+                return "failed", output + "\nhead did not start; base is back:\n" + back.stdout + back.stderr, {}
+            return (*wait_and_report(instance, catalog, output), {})
         if kind == "run-procedure":
             # Committed documentation, taken before the model ran, run against this instance's project.
             workdir = TRUSTED / "instances" / instance.id / "procedure"

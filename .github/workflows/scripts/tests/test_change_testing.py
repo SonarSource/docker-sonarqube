@@ -661,3 +661,20 @@ def test_teardown_keeps_a_public_action_summary_without_purposes_or_outputs(repo
     summary = (repo / "state/actions-summary.jsonl").read_text()
     assert "secret" not in summary
     assert '"id": "a1"' in summary
+
+
+def test_a_failed_upgrade_brings_base_back(executor, monkeypatch):
+    instance_id = started(executor)
+    ups = []
+
+    def up(instance):
+        ups.append(instance.data["version"])
+        return subprocess.CompletedProcess([], 1 if instance.data["version"] == "head" else 0, "", "")
+    monkeypatch.setattr(ct.Instance, "up", up)
+    monkeypatch.setattr(ct.Instance, "down", lambda self, keep_volumes=True: subprocess.CompletedProcess([], 0, "", ""))
+    status, output, _ = executor.dispatch({"id": "u1", "type": "upgrade", "instance": instance_id,
+                                          "params": {"POSTGRES_VERSION": "18"}})
+    assert status == "failed"
+    assert ups == ["head", "base"]
+    assert executor.state["instances"][instance_id]["version"] == "base"
+    assert executor.state["instances"][instance_id]["params"] == {}
