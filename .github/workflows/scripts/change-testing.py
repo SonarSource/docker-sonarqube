@@ -27,6 +27,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -112,9 +113,16 @@ def write_atomic(path, text):
     """Write a file in a directory the agent can write to: a symlink planted there is replaced, never followed."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(text)
-    os.replace(temporary, path)
+    # mkstemp creates the file with O_EXCL under a random name: it never opens an existing name or a link.
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(descriptor, 0o644)  # the agent reads it through the workspace's shared group
+        with os.fdopen(descriptor, "w") as out:
+            out.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def read_json(name):
@@ -269,19 +277,36 @@ def download_artifact(repository, token, artifact_id):
         return response.read()
 
 
-def load_history(repository, token, fetch_zip=None, branch=""):
-    """The history artifact the default branch saved last; empty when there is none or it cannot be read. Only
-    the default branch saves it, and only its artifacts are read, so another branch cannot shape what it tests."""
+def trusted_runs(runs, branch):
+    """Runs of this workflow on the default branch of this repository: not a pull request, and not a fork's
+    branch of the same name (a fork PR could otherwise upload an artifact that looks like the history)."""
+    return [run for run in runs if run.get("head_branch") == branch and run.get("event") != "pull_request"
+            and from_this_repository(run)]
+
+
+def from_this_repository(run):
+    repository = (run.get("repository") or {}).get("id")
+    return repository is not None and (run.get("head_repository") or {}).get("id") == repository
+
+
+def load_history(repository, token, fetch_zip=None, branch="", workflow="change-testing.yml"):
+    """The history this workflow saved last on the default branch; empty when there is none or it cannot be
+    read. Only those runs save it and only their artifacts are read, so another branch or a fork cannot shape
+    what the default branch tests."""
     if not repository or not token or not branch:
         return {"runs": []}
     try:
-        artifacts = [a for a in github_api(repository, token, "/actions/artifacts?name=change-testing-history&per_page=20")
-                     ["artifacts"] if not a.get("expired") and (a.get("workflow_run") or {}).get("head_branch") == branch]
-        if not artifacts:
-            return {"runs": []}
-        archive = (fetch_zip or (lambda a: download_artifact(repository, token, a["id"])))(artifacts[0])
-        with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
-            return json.loads(zipped.read("history.json"))
+        runs = github_api(repository, token, f"/actions/workflows/{workflow}/runs?branch={branch}"
+                                             "&exclude_pull_requests=true&per_page=20")["workflow_runs"]
+        for run in trusted_runs(runs, branch):
+            artifacts = [a for a in github_api(repository, token, f"/actions/runs/{run['id']}/artifacts"
+                                                                  "?name=change-testing-history")["artifacts"]
+                         if not a.get("expired")]
+            if artifacts:
+                archive = (fetch_zip or (lambda a: download_artifact(repository, token, a["id"])))(artifacts[0])
+                with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+                    return json.loads(zipped.read("history.json"))
+        return {"runs": []}
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"::warning::no history loaded: {error}")
         return {"runs": []}

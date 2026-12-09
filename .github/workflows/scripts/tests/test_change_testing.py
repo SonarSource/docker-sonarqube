@@ -566,18 +566,41 @@ def test_the_report_keeps_the_schema_keys_and_types_only():
     assert ct.clean_report("not a report")["changes"] == []
 
 
-def test_history_is_read_only_from_the_default_branch(monkeypatch):
+def test_history_is_read_only_from_this_repository_default_branch_runs(monkeypatch):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zipped:
         zipped.writestr("history.json", json.dumps({"runs": [{"date": "master"}]}))
-    artifacts = [{"id": 1, "expired": False, "workflow_run": {"head_branch": "feature"}},
-                 {"id": 2, "expired": False, "workflow_run": {"head_branch": "master"}}]
-    monkeypatch.setattr(ct, "github_api", lambda *_: {"artifacts": artifacts})
-    fetched = []
-    history = ct.load_history("o/r", "t", fetch_zip=lambda a: fetched.append(a["id"]) or archive.getvalue(), branch="master")
-    assert fetched == [2]
+    runs = [{"id": 1, "head_branch": "master", "event": "pull_request", "repository": {"id": 9}, "head_repository": {"id": 9}},
+            {"id": 2, "head_branch": "master", "event": "workflow_dispatch", "repository": {"id": 9},
+             "head_repository": {"id": 666}},  # a fork's branch called master
+            {"id": 3, "head_branch": "master", "event": "workflow_dispatch", "repository": {"id": 9},
+             "head_repository": {"id": 9}}]
+    asked = []
+
+    def api(_repository, _token, path):
+        asked.append(path)
+        if "/workflows/" in path:
+            return {"workflow_runs": runs}
+        return {"artifacts": [{"id": 30, "expired": False}]}
+    monkeypatch.setattr(ct, "github_api", api)
+    history = ct.load_history("o/r", "t", fetch_zip=lambda a: archive.getvalue(), branch="master")
     assert history["runs"][0]["date"] == "master"
+    assert asked[1] == "/actions/runs/3/artifacts?name=change-testing-history"
     assert ct.load_history("o/r", "t", branch="") == {"runs": []}
+
+
+def test_the_temporary_file_is_never_a_planted_name(repo, monkeypatch):
+    target = repo / "executor.py"
+    target.write_text("trusted")
+    (repo / ct.WORK).mkdir(parents=True)
+    # Every name the old code could have used, planted as links to the trusted file.
+    for pid in range(1, 64):
+        (repo / ct.WORK / f".credentials.json.{pid}.tmp").symlink_to(target)
+    monkeypatch.setattr(ct.os, "getpid", lambda: 7)
+    ct.write_atomic(ct.CREDENTIALS, "{}")
+    assert target.read_text() == "trusted"
+    assert (repo / ct.CREDENTIALS).read_text() == "{}"
+    assert oct((repo / ct.CREDENTIALS).stat().st_mode & 0o777) == "0o644"
 
 
 def test_a_start_in_progress_counts_once(executor, monkeypatch):

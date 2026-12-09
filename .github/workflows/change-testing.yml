@@ -15,12 +15,6 @@ name: Change testing
 #   bugs only, and the session is checked for throwaway passwords before it is uploaded.
 
 on:
-  # TEMPORARY: lets the PR run the workflow before it reaches master. Remove before merging.
-  pull_request:
-    paths:
-      - .github/workflows/change-testing.yml
-      - .github/workflows/scripts/change-testing.py
-      - .github/change-testing/**
   workflow_dispatch:
     inputs:
       base:
@@ -78,8 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          # The PR run tests the range the ticket names: the last release on master has no non-CI change yet.
-          BASE: ${{ inputs.base || (github.event_name == 'pull_request' && '26.11.0.134175') || '' }}
+          BASE: ${{ inputs.base }}
         run: |
           python3 "$EXECUTOR" collect --base "$BASE"
           python3 "$EXECUTOR" snapshot --base "$(jq -r .base "$CT_STATE_DIR/context.json")"
