@@ -1,0 +1,149 @@
+name: SonarQube Server Version Bump
+
+# Started by the SonarQube release workflow in sonar-enterprise once a SonarQube Server version
+# is released. A new minor (X.Y.0) goes to master, a patch goes to the release/X.Y branch.
+# Re-running is safe: an open bump PR or a branch already on the version stops the run.
+
+on:
+  repository_dispatch:
+    types: [sonarqube-server-released]
+  workflow_dispatch:
+    inputs:
+      server_version:
+        description: 'SonarQube Server version with its build number (e.g., 2026.5.8.137012)'
+        required: true
+      jira_key:
+        description: 'Jira ticket of the Docker images release (e.g., SONAR-33699)'
+        required: true
+      dry_run:
+        description: 'Prepare the bump commit without pushing it or opening the PR'
+        type: boolean
+        default: true
+
+concurrency:
+  group: server-version-bump-${{ github.event.client_payload.server_version || github.event.inputs.server_version }}
+  cancel-in-progress: false
+
+jobs:
+  bump-version:
+    name: Bump the SonarQube Server version and open a PR
+    runs-on: github-ubuntu-latest-s
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    env:
+      NEW_VERSION: ${{ github.event.client_payload.server_version || github.event.inputs.server_version }}
+      JIRA_KEY: ${{ github.event.client_payload.jira_key || github.event.inputs.jira_key }}
+      # Only a manual run can be a dry run; the release workflow always opens the PR.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: 'Read secrets from Vault'
+        id: secrets
+        uses: SonarSource/vault-action-wrapper@v3
+        with:
+          secrets: |
+            development/github/token/{REPO_OWNER_NAME_DASH}-community-build-release token | GITHUB_TOKEN;
+
+      - name: 'Check the inputs and pick the branch'
+        id: target
+        env:
+          GH_TOKEN: ${{ fromJSON(steps.secrets.outputs.vault).GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$NEW_VERSION" =~ ^([0-9]{4})\.([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+            echo "::error::server_version '${NEW_VERSION}' does not match YYYY.N.P.BUILD"
+            exit 1
+          fi
+          line="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          short="${line}.${BASH_REMATCH[3]}"
+          if [[ "${BASH_REMATCH[3]}" == "0" ]]; then
+            base=master
+          else
+            base="release/${line}"
+          fi
+          if ! [[ "$JIRA_KEY" =~ ^(SONAR|REL)-[0-9]+$ ]]; then
+            echo "::error::jira_key '${JIRA_KEY}' does not match SONAR-N or REL-N"
+            exit 1
+          fi
+          if ! gh api "repos/${GITHUB_REPOSITORY}/branches/${base}" --silent 2>/dev/null; then
+            echo "::error::There is no ${base} branch. Cut it from master, then re-run this workflow."
+            exit 1
+          fi
+          {
+            echo "base=${base}"
+            echo "branch=task/${JIRA_KEY}-release-sonarqube-server-${short}"
+            echo "title=${JIRA_KEY} Release SonarQube Server ${short}"
+            echo "title_end=Release SonarQube Server ${short}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 'Checkout the target branch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.base }}
+          persist-credentials: true
+          token: ${{ fromJSON(steps.secrets.outputs.vault).GITHUB_TOKEN }}
+
+      - name: 'Skip when a bump PR is already open'
+        id: open-pr
+        env:
+          GH_TOKEN: ${{ fromJSON(steps.secrets.outputs.vault).GITHUB_TOKEN }}
+          BASE: ${{ steps.target.outputs.base }}
+          TITLE_END: ${{ steps.target.outputs.title_end }}
+        run: |
+          set -euo pipefail
+          # Any open PR with this title counts, also one opened by hand from another branch.
+          url=$(gh pr list --base "$BASE" --state open --json url,title \
+            --jq '[.[] | select(.title | endswith(env.TITLE_END))][0].url // ""')
+          if [[ -n "$url" ]]; then
+            echo "A version bump PR is already open: $url"
+          fi
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: 'Setup Python'
+        if: ${{ steps.open-pr.outputs.url == '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: 'Bump the version'
+        id: bump
+        if: ${{ steps.open-pr.outputs.url == '' }}
+        run: python3 .github/workflows/scripts/bump-server-version.py "$NEW_VERSION"
+
+      - name: 'Open the PR'
+        if: ${{ steps.bump.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ fromJSON(steps.secrets.outputs.vault).GITHUB_TOKEN }}
+          BASE: ${{ steps.target.outputs.base }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+          TITLE: ${{ steps.target.outputs.title }}
+          PREVIOUS_VERSION: ${{ steps.bump.outputs.previous_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR}@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git commit --quiet -am "$TITLE"
+          commits=$(git rev-list --count "origin/${BASE}..HEAD")
+          if [[ "$commits" != "1" ]]; then
+            echo "::error::The bump branch must be one commit on ${BASE}; it has ${commits}"
+            exit 1
+          fi
+          git show --stat --oneline HEAD
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Would push $BRANCH and open PR '$TITLE' to $BASE"
+            exit 0
+          fi
+          # The branch only ever holds this bot commit, and no PR is open on it.
+          git push --force origin "$BRANCH"
+          pr_url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "$TITLE" \
+            --body "Points the commercial editions on \`${BASE}\` at SonarQube Server ${NEW_VERSION}, from ${PREVIOUS_VERSION}.
+
+          Opened by the SonarQube release workflow. Check the Trivy scan of the new images and update \`.trivyignore.yaml\` in this PR if needed.")
+          read -r base pr_commits < <(gh pr view "$pr_url" --json baseRefName,commits --jq '"\(.baseRefName) \(.commits | length)"')
+          if [[ "$base" != "$BASE" || "$pr_commits" != "1" ]]; then
+            echo "::error::$pr_url targets $base with $pr_commits commits; expected $BASE with 1 commit"
+            exit 1
+          fi
+          echo "Opened $pr_url"
