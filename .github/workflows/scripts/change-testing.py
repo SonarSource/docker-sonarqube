@@ -743,7 +743,13 @@ class Executor:
     def log_entries():
         if not ACTIONS_LOG.exists():
             return []
-        return [json.loads(line) for line in ACTIONS_LOG.read_text().splitlines() if line.strip()]
+        entries = []
+        for line in ACTIONS_LOG.read_text().splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:  # the last line while record() is still writing it
+                continue
+        return entries
 
     def record(self, entry):
         with self.log_lock:
@@ -1142,7 +1148,8 @@ def render_summary(report, context, failure=None):
     lines.append(f"Active session: {review.get('active_minutes')} min, {review.get('actions', 0)} actions "
                  f"({review.get('rejected_actions', 0)} rejected).")
     published = [c for c in report.get("changes", []) if c.get("verdict") != "set-aside"]
-    set_aside = len(report.get("changes", [])) - len(published) + int(report.get("set_aside_for_private_review") or 0)
+    # The tester counts each item and also marks its change set-aside: count each once.
+    set_aside = max(len(report.get("changes", [])) - len(published), int(report.get("set_aside_for_private_review") or 0))
     if published:
         lines += ["", "| Change | Verdict | Scenarios | Depth |", "| --- | --- | --- | --- |"]
         subjects = {c["sha"]: c["subject"] for c in context["commits"]}

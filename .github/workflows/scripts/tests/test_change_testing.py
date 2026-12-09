@@ -354,7 +354,7 @@ def test_the_summary_never_describes_set_aside_items_and_escapes_the_rest():
     summary = ct.render_summary(reviewed, context_of(*shas))
     for hidden in ("bbbbbbb", "hidden-coverage", "subject bbb"):
         assert hidden not in summary
-    assert "2 item(s) were set aside" in summary
+    assert "1 item(s) were set aside" in summary
     assert "Data &#124; lost" in summary and "&lt;script&gt;" in summary and "&lt;b&gt;" in summary
 
 
@@ -696,3 +696,9 @@ def test_each_version_has_its_own_override(executor, repo):
     assert head != base
     assert "community-build-base" in Path(base).read_text()
     assert "community-build-base" not in Path(head).read_text()
+
+
+def test_a_half_written_log_line_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(ct, "ACTIONS_LOG", tmp_path / "actions.jsonl")
+    ct.ACTIONS_LOG.write_text('{"id": "a", "status": "ok"}\n{"id": "b", "sta')
+    assert ct.Executor.log_entries() == [{"id": "a", "status": "ok"}]
