@@ -116,7 +116,7 @@ def write_atomic(path, text):
     # mkstemp creates the file with O_EXCL under a random name: it never opens an existing name or a link.
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.fchmod(descriptor, 0o644)  # the agent reads it through the workspace's shared group
+        os.fchmod(descriptor, 0o640)  # owner and group: the agent reads it through the workspace's shared group
         with os.fdopen(descriptor, "w") as out:
             out.write(text)
         os.replace(temporary, path)
@@ -526,10 +526,13 @@ class Instance:
     def compose_files(self, version):
         directory = TRUSTED / "instances" / self.id
         directory.mkdir(parents=True, exist_ok=True)
-        override = directory / "override.yml"
-        # Change only what the run needs: the image under test and a loopback-only port.
-        override.write_text(f"services:\n  {self.env['service']}:\n    image: {self.image(version)}\n"
-                            f"    ports: !override\n      - \"127.0.0.1:{self.port}:9000\"\n")
+        # Change only what the run needs: the image under test and a loopback-only port. One file per version,
+        # replaced atomically, so a concurrent reader never sees a partial file or the other version's image.
+        override = directory / f"override-{version}.yml"
+        temporary = directory / f".override-{version}.{threading.get_ident()}.tmp"
+        temporary.write_text(f"services:\n  {self.env['service']}:\n    image: {self.image(version)}\n"
+                             f"    ports: !override\n      - \"127.0.0.1:{self.port}:9000\"\n")
+        os.replace(temporary, override)
         return [str(TRUSTED / "compose" / self.data["environment"] / f"{version}.yml"), str(override)]
 
     def compose(self, *args, version=None):
@@ -575,12 +578,19 @@ class Instance:
     def container(self):
         if self.env["kind"] == "container":
             return f"ct-{self.id}"
-        return self.compose("ps", "-q", self.env["service"]).stdout.strip()
+        found = self.project_containers("--filter", f"label=com.docker.compose.service={self.env['service']}")
+        return found[0] if found else ""
 
     def containers(self):
         if self.env["kind"] == "container":
             return [f"ct-{self.id}"]
-        return self.compose("ps", "-aq").stdout.split()
+        return self.project_containers()
+
+    def project_containers(self, *filters):
+        """The project's containers from their Compose labels: read-only lookups (logs, volumes) never touch the
+        Compose files the worker may be writing for an upgrade."""
+        result = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project=ct-{self.id}", *filters)
+        return result.stdout.split()
 
     def volumes(self):
         """Read-only: the project's named volumes and every container's mounts, anonymous volumes included."""

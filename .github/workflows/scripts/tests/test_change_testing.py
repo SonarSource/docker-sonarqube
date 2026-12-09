@@ -418,7 +418,7 @@ def test_volumes_is_a_read_only_action_on_a_running_instance(executor, monkeypat
     assert executor.submit({"id": "v1", "type": "volumes", "instance": instance})["status"] == "queued"
     status, output, _ = executor.dispatch({"id": "v1", "type": "volumes", "instance": instance})
     assert status == "ok" and "dangling volumes" in output
-    assert all(args[0] in ("volume", "inspect", "compose") for args in calls)
+    assert all(args[0] in ("volume", "inspect", "ps") for args in calls)
     assert not any(word in args for args in calls for word in ("rm", "prune", "create"))
 
 
@@ -600,7 +600,7 @@ def test_the_temporary_file_is_never_a_planted_name(repo, monkeypatch):
     ct.write_atomic(ct.CREDENTIALS, "{}")
     assert target.read_text() == "trusted"
     assert (repo / ct.CREDENTIALS).read_text() == "{}"
-    assert oct((repo / ct.CREDENTIALS).stat().st_mode & 0o777) == "0o644"
+    assert oct((repo / ct.CREDENTIALS).stat().st_mode & 0o777) == "0o640"
 
 
 def test_a_start_in_progress_counts_once(executor, monkeypatch):
@@ -678,3 +678,21 @@ def test_a_failed_upgrade_brings_base_back(executor, monkeypatch):
     assert ups == ["head", "base"]
     assert executor.state["instances"][instance_id]["version"] == "base"
     assert executor.state["instances"][instance_id]["params"] == {}
+
+
+def test_read_only_lookups_never_write_compose_files(executor, repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ct, "docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "abc\n", ""))
+    instance = ct.Instance(CATALOG, executor.state["instances"][started(executor)])
+    assert instance.container() == "abc"
+    assert instance.containers() == ["abc"]
+    assert not list((repo / "state").rglob("override*.yml"))
+    assert all(call[0] == "ps" for call in calls)
+
+
+def test_each_version_has_its_own_override(executor, repo):
+    instance = ct.Instance(CATALOG, executor.state["instances"][started(executor)])
+    head, base = instance.compose_files("head")[1], instance.compose_files("base")[1]
+    assert head != base
+    assert "community-build-base" in Path(base).read_text()
+    assert "community-build-base" not in Path(head).read_text()
