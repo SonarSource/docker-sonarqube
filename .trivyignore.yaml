@@ -196,6 +196,20 @@ vulnerabilities:
       by the 2026-11-27 build still ships the affected version. Tracked in SONAR-33618; remove
       once the base image ships the fixed package.
     expired_at: 2026-12-11
+  - id: CVE-2026-18477
+    statement: >-
+      Owner: emma.mansalier@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (tar 1.35+dfsg-3ubuntu0.5) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-10 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33752.
+    expired_at: 2026-12-17
+  - id: CVE-2026-18508
+    statement: >-
+      Owner: emma.mansalier@sonarsource.com. Justification: Ubuntu base OS package; the fix
+      (tar 1.35+dfsg-3ubuntu0.5) is published upstream, but no newer
+      eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-10 (last
+      pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33752.
+    expired_at: 2026-12-17
   - id: CVE-2026-19548
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
