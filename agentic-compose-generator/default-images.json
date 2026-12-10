@@ -2,22 +2,22 @@
   "agent-orchestrator": {
     "registry": "sonarsource",
     "name": "sonarqube-agent-orchestrator",
-    "tag": "2026.5.7"
+    "tag": "2026.6.0"
   },
   "hunter-agent": {
     "registry": "sonarsource",
     "name": "sonarqube-hunter-agent",
-    "tag": "2026.5.2"
+    "tag": "2026.6.0"
   },
   "remediation-agent": {
     "registry": "sonarsource",
     "name": "sonarqube-remediation-agent",
-    "tag": "2026.5.3"
+    "tag": "2026.6.0"
   },
   "vortex": {
     "registry": "sonarsource",
     "name": "sonar-vortex",
-    "tag": "2026.5.2"
+    "tag": "2026.6.0"
   },
   "sonarqube": {
     "registry": "",
