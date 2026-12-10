@@ -22,7 +22,7 @@
   "sonarqube": {
     "registry": "",
     "name": "sonarqube",
-    "tag": "2026.5.7"
+    "tag": "2026.6.0"
   },
   "postgres": {
     "registry": "",
