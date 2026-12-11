@@ -1,0 +1,162 @@
+{
+  "excluded_paths": [
+    ".github",
+    ".trivyignore",
+    ".trivyignore.yaml",
+    "release.md",
+    ".gitignore"
+  ],
+  "excluded_commits": {
+    "fe984988ea098d60ad5badae6953e050b53daaaf": "out of scope for this workflow"
+  },
+  "excluded_message_patterns": [
+    "\\bSSF-\\d+"
+  ],
+  "public_jira_projects": [
+    "SONAR"
+  ],
+  "jira_url": "https://sonarsource.atlassian.net",
+  "baseline": [
+    {
+      "branch": "^release/",
+      "tag_glob": "[0-9][0-9][0-9][0-9].[0-9]*"
+    },
+    {
+      "branch": ".*",
+      "tag_glob": "[0-9][0-9].[0-9]*"
+    }
+  ],
+  "areas": {
+    "community-image": {
+      "paths": [
+        "community-build"
+      ],
+      "description": "The Community Build image: Dockerfile, entrypoint, defaults, environment variables, volumes, user."
+    },
+    "compose-examples": {
+      "paths": [
+        "example-compose-files",
+        "tests/dce-compose-test"
+      ],
+      "description": "The Docker Compose examples and their README: fresh start, persistence, upgrades, parameters, documented procedures."
+    },
+    "agentic-compose-generator": {
+      "paths": [
+        "agentic-compose-generator"
+      ],
+      "description": "generate.py, its templates and README: flags, validation and messages, generated Compose files and instructions."
+    },
+    "commercial-images": {
+      "paths": [
+        "commercial-editions"
+      ],
+      "description": "The Developer, Enterprise and Data Center images. Not startable here: review only.",
+      "regression": false
+    },
+    "docker-official-images": {
+      "paths": [
+        "docker-official-images"
+      ],
+      "description": "The Docker Official Images tooling (Go). Review and its tests only.",
+      "regression": false
+    }
+  },
+  "environments": {
+    "community-build": {
+      "kind": "container",
+      "description": "The Community Build image with the embedded H2 database and named volumes for data, extensions and logs. version head is the image built at head, base the one built at the base tag. H2 cannot be upgraded: test upgrades with compose-sq-with-postgres.",
+      "images": {
+        "head": "local/sonarqube:community-build",
+        "base": "local/sonarqube:community-build-base"
+      },
+      "versions": [
+        "head",
+        "base"
+      ],
+      "volumes": {
+        "data": "/opt/sonarqube/data",
+        "extensions": "/opt/sonarqube/extensions",
+        "logs": "/opt/sonarqube/logs"
+      },
+      "upgradable": false
+    },
+    "compose-sq-with-postgres": {
+      "kind": "compose",
+      "description": "example-compose-files/sq-with-postgres as committed (head) or as it was at the base tag (base), with the matching Community Build image. POSTGRES_VERSION selects the Postgres major version where the file supports it.",
+      "file": "example-compose-files/sq-with-postgres/docker-compose.yml",
+      "service": "sonarqube",
+      "images": {
+        "head": "local/sonarqube:community-build",
+        "base": "local/sonarqube:community-build-base"
+      },
+      "versions": [
+        "head",
+        "base"
+      ],
+      "params": {
+        "POSTGRES_VERSION": [
+          "15",
+          "16",
+          "17",
+          "18"
+        ]
+      },
+      "single_instance": true
+    },
+    "generator": {
+      "kind": "local",
+      "description": "Nothing to start: use the generate and compose-config actions, or run generate.py yourself with --out - or --print-inputs-schema."
+    }
+  },
+  "documented_procedures": [
+    "example-compose-files/README.md"
+  ],
+  "actions": {
+    "start": "{type, id, purpose, environment, version: head|base, params}: start an instance and wait until SonarQube is UP; returns its instance id and URL. It gets a throwaway admin password (credentials file) and a seed project.",
+    "recreate": "{type, id, purpose, instance}: remove and recreate the containers, keeping the volumes, and wait until UP.",
+    "restart": "{type, id, purpose, instance}: restart the SonarQube container and wait until UP.",
+    "upgrade": "{type, id, purpose, instance, params}: move an instance started at base to head on the same volumes (new files and image), as an existing user would, and wait until UP. Not for community-build: H2 cannot be upgraded.",
+    "set-params": "{type, id, purpose, instance, params}: change the parameters used by the next recreate, upgrade or procedure.",
+    "run-procedure": "{type, id, purpose, instance, procedure, substitutions, lines}: run a documented procedure (see procedures) against a Compose instance, with its <placeholders> filled in by substitutions; lines [first, last] (optional) runs only that part of the block, when it holds alternatives. Plain docker compose commands in it reach that instance.",
+    "logs": "{type, id, purpose, instance}: the last 400 lines of the SonarQube container log.",
+    "stop": "{type, id, purpose, instance}: remove the instance and its volumes, to free memory or start over.",
+    "generate": "{type, id, purpose, args}: run agentic-compose-generator/generate.py as the agent user with args (a list of strings; no --out, no --profile) into build/change-testing/generator/<id>/.",
+    "compose-config": "{type, id, purpose, path}: docker compose config --quiet on a generated bundle under build/change-testing/generator/.",
+    "volumes": "{type, id, purpose, instance}: the instance's volumes, read-only: the named volumes of its project and the mounts of each container, including anonymous volumes (their names are what documented procedures ask for)."
+  },
+  "scenario_kinds": {
+    "changed": "exercises exactly what the commit changed",
+    "fresh-install": "a first start from nothing, as a new user would",
+    "persistence": "write data, recreate or restart, read it back",
+    "upgrade": "start at base with data, upgrade to head, check the data and the behaviour",
+    "parameters": "each supported value of a parameter or flag the change touches",
+    "edge-case": "invalid, empty, unusual or repeated input, and the messages it produces",
+    "docs-procedure": "follow a documented procedure or instruction and check its result",
+    "journey": "an end-to-end use of an area, also when it did not change"
+  },
+  "depth": {
+    "min_scenarios_per_change": 5,
+    "min_scenario_kinds_per_change": 3,
+    "min_session_minutes": 20,
+    "regression_areas_per_run": 2
+  },
+  "seed": {
+    "project": "ct-seed",
+    "name": "Change testing seed"
+  },
+  "action_server_port": 9900,
+  "first_instance_port": 10000,
+  "limits": {
+    "max_actions": 80,
+    "max_running_instances": 2,
+    "max_request_bytes": 65536,
+    "max_output_bytes": 8000,
+    "startup_timeout_seconds": 600,
+    "max_context_bytes": 300000,
+    "max_prompt_data_bytes": 300000,
+    "max_diff_bytes_per_commit": 60000,
+    "max_ticket_bytes": 4000,
+    "history_runs": 30,
+    "max_starts": 12
+  }
+}

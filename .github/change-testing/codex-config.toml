@@ -1,0 +1,21 @@
+# Codex permission profile for the tester rounds, installed in the agent user's CODEX_HOME before every
+# Codex step. Same profile as Deva's network-policy loopback (SonarSource/deva#47): proxied requests to
+# the loopback literals only, local binding off (so loopback goes through the proxy too), and .env files
+# hidden. The planner uses the built-in :read-only profile.
+[features]
+network_proxy = true
+
+[permissions.loopback]
+extends = ":workspace"
+
+[permissions.loopback.filesystem.":workspace_roots"]
+"**/*.env" = "deny"
+
+[permissions.loopback.network]
+enabled = true
+allow_local_binding = false
+
+[permissions.loopback.network.domains]
+"localhost" = "allow"
+"127.0.0.1" = "allow"
+"::1" = "allow"
