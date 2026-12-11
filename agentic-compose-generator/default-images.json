@@ -27,8 +27,8 @@
   "postgres": {
     "registry": "",
     "name": "postgres",
-    "tag": "18-alpine",
-    "digest": "sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873"
+    "tag": "19-alpine",
+    "digest": "sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89"
   },
   "storage-init": {
     "registry": "",
@@ -63,7 +63,7 @@
   "truststore-init": {
     "registry": "",
     "name": "eclipse-temurin",
-    "tag": "21-jre",
-    "digest": "sha256:d7051a45dd955e4d5d1db4d3f4269fe13d1c6dff8cc6b7ef89fc8577b96c1982"
+    "tag": "27-jre",
+    "digest": "sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d"
   }
 }
