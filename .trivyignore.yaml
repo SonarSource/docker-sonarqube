@@ -1,4 +1,190 @@
 # Governed exceptions require an id, a statement with an owner and justification,
 # and an expired_at date (YYYY-MM-DD). Add an exception only with evidence for
 # the affected image on this branch. Trivy loads this file explicitly in CI.
-vulnerabilities: []
+vulnerabilities:
+  - id: CVE-2026-18477
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-18508
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-76642
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-84786
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-102010
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-107493
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-107496
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-115819
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119371
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119372
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119373
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119374
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119375
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119376
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119378
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119379
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-119591
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Only gpg/keyboxd link libsqlite3-0 (build-time download verification); there is no sqlite3
+      CLI and SonarQube does not use it at runtime. Tracked in SONAR-33767; remove once the base
+      image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-121482
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-121758
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-124024
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-124851
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-136270
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-141595
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
+  - id: CVE-2026-141596
+    statement: >-
+      Owner: navya.otturu@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:21-jdk-noble) OS package; Ubuntu has published the fix, but the base image
+      (last pushed 2026-12-04, still current as of 2026-12-14) still ships the affected version.
+      Tracked in SONAR-33767; remove once the base image ships the fixed package.
+    expired_at: 2026-12-28
