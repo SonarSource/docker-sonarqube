@@ -168,7 +168,9 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--llm-domains", default="api.anthropic.com")
     p.add_argument("--hunter-imds", choices=("on", "off"), default="off",
                     help="let the Hunter runtime fetch EC2 instance-role credentials from the metadata "
-                         "service (169.254.169.254) through egress-proxy; off keeps it blocked")
+                         "service (169.254.169.254) through egress-proxy; off keeps it blocked. "
+                         "on gives Hunter every permission of the role: scope it to Bedrock invoke "
+                         "only, or use static Bedrock-only keys")
     p.add_argument("--github-api-base-url", default="")
     p.add_argument("--sonarqube-external-host", default=HOST_GATEWAY_NAME, help="--edition none only")
     p.add_argument("--sonarqube-external-port", default="9000", help="--edition none only")
