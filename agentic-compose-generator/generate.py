@@ -166,6 +166,9 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--sonarqube-tag", default=None,
                     help="SonarQube image tag; defaults to default-images.json's sonarqube.tag")
     p.add_argument("--llm-domains", default="api.anthropic.com")
+    p.add_argument("--hunter-imds", choices=("on", "off"), default="off",
+                    help="let the Hunter runtime fetch EC2 instance-role credentials from the metadata "
+                         "service (169.254.169.254) through egress-proxy; off keeps it blocked")
     p.add_argument("--github-api-base-url", default="")
     p.add_argument("--sonarqube-external-host", default=HOST_GATEWAY_NAME, help="--edition none only")
     p.add_argument("--sonarqube-external-port", default="9000", help="--edition none only")
@@ -942,6 +945,7 @@ def build_egress_proxy(args: argparse.Namespace) -> str:
         "compose/egress-proxy.tmpl",
         image=image_ref(args, "egress-proxy"),
         llm_domains=",".join(args.llm_domains),
+        hunter_imds_allowed="true" if args.hunter_imds == "on" and "hunter" in args.components else "false",
         storage_allowed_domain=getattr(args, "s3_allowed_domain", ""),
         storage_allowed_port=getattr(args, "s3_allowed_port", ""),
         sqs_proxy_scheme=sq_scheme,
@@ -1589,6 +1593,7 @@ INPUTS_SCHEMA = {
         "sonarqube_tag": {"type": "string",
                            "description": "defaults to default-images.json's sonarqube.tag"},
         "llm_domains": {"type": "string", "default": "api.anthropic.com"},
+        "hunter_imds": {"type": "string", "enum": ["on", "off"], "default": "off"},
         "github_api_base_url": {"type": "string"},
         "sonarqube_external_host": {"type": "string", "default": HOST_GATEWAY_NAME},
         "sonarqube_external_port": {"type": "string", "default": "9000"},
