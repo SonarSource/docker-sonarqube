@@ -135,19 +135,24 @@ fi
 # Off by default: the metadata service is where an instance role's credentials live, so no runtime
 # may reach it. On, Hunter alone may make the two requests the AWS SDKs use to read them: the IMDSv2
 # token (PUT) and the role-credentials lookup (GET). The role name is IAM's own charset, without
-# "/", so the path can't climb out of the credentials prefix. imds_host names the address as the
-# request spells it, so a hostname that merely resolves there doesn't match.
+# "/", and a "." or ".." segment is refused, so the path can't climb out of the credentials prefix.
+# imds_host names the address as the request spells it, so a hostname that merely resolves there
+# doesn't match. hunter_client is anchored on the service name inside Docker's reverse-DNS answer,
+# "<project>-hunter-runtime-<n>.<network>": a bare substring would also match the remediation
+# runtime of a project whose own name contains hunter-runtime. [.] rather than a backslash, which
+# the awk -v below would process.
 imds_rules="# Hunter may not reach the instance metadata service: the bundle was generated without --hunter-imds on."
 if [ "$HUNTER_IMDS" = true ]; then
-  imds_rules="acl hunter_client srcdom_regex -i hunter-runtime
+  imds_rules="acl hunter_client srcdom_regex -i (^|-)hunter-runtime(-[0-9]+)?[.]
 acl imds_host dstdomain -n 169.254.169.254
 acl imds_port port 80
 acl imds_token_path urlpath_regex ^/latest/api/token\$
 acl imds_credentials_path urlpath_regex ^/latest/meta-data/iam/security-credentials/[A-Za-z0-9+=,.@_-]*\$
+acl imds_dot_segment urlpath_regex /[.][.]?$
 acl imds_put method PUT
 acl imds_get method GET
 http_access allow hunter_client imds_host imds_port imds_token_path imds_put
-http_access allow hunter_client imds_host imds_port imds_credentials_path imds_get"
+http_access allow hunter_client imds_host imds_port imds_credentials_path !imds_dot_segment imds_get"
 fi
 
 # One line per distinct port: the same port twice (SonarQube on 443, say) would only be noise.

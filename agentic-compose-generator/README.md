@@ -164,7 +164,7 @@ volumes to apply this change. Disk exhaustion fails jobs; monitor free space on 
 | `--tls-server-name` | host name | `localhost` | The host name users reach the bundle by. Used for the bundle's certificate and for SonarQube's server base URL |
 | `--sandbox` | a Docker runtime name | `runsc` | Container runtime of the two agent runtime services; see [Sandboxing](#sandboxing) |
 | `--llm-domains` | comma-separated host names | `api.anthropic.com` | The only LLM hosts the agent runtimes may reach |
-| `--hunter-imds` | `on` \| `off` | `off` | `on` lets the Hunter runtime, which runs LLM-driven code, read the EC2 host's instance-role credentials from the metadata service (`169.254.169.254`) through the egress proxy. Hunter then holds **every** permission of that role: scope the role to `bedrock:InvokeModel*` only, or prefer static, Bedrock-only keys. Only the IMDSv2 token request and the role-credentials lookup are allowed, for Hunter only; see [Troubleshooting](#troubleshooting). Ignored without `--components hunter` |
+| `--hunter-imds` | `on` \| `off` | `off` | `on` lets the Hunter runtime, which runs LLM-driven code, read the EC2 host's instance-role credentials from the metadata service (`169.254.169.254`) through the egress proxy. Hunter then holds **every** permission of that role: scope the role to `bedrock:InvokeModel*` only, or use a Bedrock API key on the AWS Bedrock Mantle provider type instead. Only the IMDSv2 token request and the role-credentials lookup are allowed, for Hunter only; see [Troubleshooting](#troubleshooting). Ignored without `--components hunter` |
 | `--github-api-base-url` | URL | public GitHub | Set for GitHub Enterprise, e.g. `https://github.example.com/api/v3` |
 | `--custom-ca-dir` | directory | unset (`./custom-ca` with `--edition none --tls on`) | PEM CA certificates (`*.crt`, `*.pem`) to trust for outbound TLS; see [TLS](#tls). Use `./name` (relative to the bundle, created for you), an absolute path or `~/name`. A bare `name` is rewritten to `./name`, because Compose would read it as a named volume. On Windows, write `C:/certs` with forward slashes; the generator refuses `\`. The generator warns when the directory holds no CA file |
 | `--sonar-secret-key-file` | file | unset | SonarQube's settings encryption key (`sonar-secret.txt`), mounted into SonarQube (as `sonar.secretKeyPath`) and the orchestrator, so both decrypt the same `{aes-gcm}` values. With `--edition none`, point it at the key your SonarQube already uses |
@@ -413,8 +413,10 @@ Database credentials may contain any character: the generator quotes them.
 - **Hunter can't call Bedrock with an EC2 instance role**, and the proxy log shows `TCP_DENIED/403` for
   `PUT http://169.254.169.254/latest/api/token`. The AWS SDK reads instance-role credentials from the
   metadata service, which the proxy blocks by default: from there, a compromised runtime could read
-  the host's credentials. Static, Bedrock-only AWS keys avoid the exception and are the safer
-  choice. Otherwise generate the bundle with `--hunter-imds on` to allow Hunter, and only Hunter,
+  the host's credentials. A Bedrock API key on the AWS Bedrock Mantle provider type avoids the
+  exception and is the safer choice: the AWS Bedrock provider type has no field for static keys, it
+  reads them from the agent host's environment, and the bundle sets no AWS variables on
+  `hunter-runtime`. Otherwise generate the bundle with `--hunter-imds on` to allow Hunter, and only Hunter,
   the IMDSv2 token request and the role-credentials lookup. Hunter then holds every permission of
   the instance role, so scope the role to `bedrock:InvokeModel` and
   `bedrock:InvokeModelWithResponseStream`. The EC2 instance's metadata hop limit may also need to

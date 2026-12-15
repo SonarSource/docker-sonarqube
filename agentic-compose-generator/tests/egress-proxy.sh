@@ -13,8 +13,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 image=$(python3 -c "import json; i = json.load(open('default-images.json'))['egress-proxy']; print(i['name'] + '@' + i['digest'])")
 docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
-net=egress-proxy-test-$$
-containers=(egress-proxy sonarqube orchestrator llm storage remediation-agent-runtime hunter-runtime)
+# Kept short: a container name that is not a valid DNS label (over 63 characters) gets no reverse-DNS
+# answer, and the srcdom_regex rules would then see no client name at all.
+net=ep-test-$$
+containers=(egress-proxy sonarqube orchestrator llm storage remediation-agent-runtime hunter-runtime hunter-runtime-demo-remediation-agent-runtime)
 
 cleanup() {
   docker rm -f "${containers[@]/#/$net-}" >/dev/null 2>&1 || true
@@ -113,9 +115,12 @@ serve llm 80
 serve storage 9002
 client "$net-remediation-agent-runtime"
 client "$net-hunter-runtime"
+# A remediation runtime of a project whose name contains hunter-runtime: not Hunter.
+client "$net-hunter-runtime-demo-remediation-agent-runtime"
 # Reverse DNS answers "<container>.<network>", so prefixing the names keeps them matching the
 # unanchored srcdom_regex, as Compose's project prefix does.
 r=remediation-agent-runtime h=hunter-runtime
+rp=hunter-runtime-demo-remediation-agent-runtime
 connect_sqs="CONNECT sonarqube:9000 HTTP/1.1"
 llm_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$net-llm")
 
@@ -176,12 +181,17 @@ expect_admitted $h 3128 "$imds_credentials"
 expect_admitted $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/my-role_1 HTTP/1.1"
 expect 403 $r 3128 "$imds_token"
 expect 403 $r 3129 "$imds_credentials"
+expect 403 $rp 3128 "$imds_token"
+expect 403 $rp 3129 "$imds_credentials"
 expect 403 $h 3128 "GET http://169.254.169.254/latest/api/token HTTP/1.1"
 expect 403 $h 3128 "PUT http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.254/latest/user-data HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/a/b HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/a?x=/b HTTP/1.1"
+expect 403 $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/. HTTP/1.1"
+expect 403 $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/.. HTTP/1.1"
+expect_admitted $h 3128 "GET http://169.254.169.254/latest/meta-data/iam/security-credentials/my.role HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.254:8080/latest/meta-data/iam/security-credentials/ HTTP/1.1"
 expect 403 $h 3128 "GET http://169.254.169.253/latest/meta-data/iam/security-credentials/ HTTP/1.1"
 expect 403 $h 3128 "CONNECT 169.254.169.254:443 HTTP/1.1"

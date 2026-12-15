@@ -170,7 +170,7 @@ def build_argparser() -> argparse.ArgumentParser:
                     help="let the Hunter runtime fetch EC2 instance-role credentials from the metadata "
                          "service (169.254.169.254) through egress-proxy; off keeps it blocked. "
                          "on gives Hunter every permission of the role: scope it to Bedrock invoke "
-                         "only, or use static Bedrock-only keys")
+                         "only, or use a Bedrock API key on the AWS Bedrock Mantle provider type")
     p.add_argument("--github-api-base-url", default="")
     p.add_argument("--sonarqube-external-host", default=HOST_GATEWAY_NAME, help="--edition none only")
     p.add_argument("--sonarqube-external-port", default="9000", help="--edition none only")
