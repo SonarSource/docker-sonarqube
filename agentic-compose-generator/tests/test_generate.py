@@ -197,6 +197,29 @@ class S3EgressTest(unittest.TestCase):
         self.assertTrue([n for n in notes if "bucket name has dots" in n])
 
 
+class HunterImdsTest(unittest.TestCase):
+    def proxy_env(self, *argv: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "bundle"
+            code, _, err = run("--edition", "none", "--db", "external", "--db-host", "db", "--db-password", "x",
+                               "--storage", "s3", "--s3-bucket", "jobs", "--s3-region", "eu-west-1",
+                               "--tls", "off", *argv, "--out", str(bundle))
+            self.assertEqual(code, 0, err)
+            compose = (bundle / "docker-compose.yaml").read_text()
+        return next(line.strip() for line in compose.splitlines() if "AGENTIC_HUNTER_IMDS_ALLOWED" in line)
+
+    def test_metadata_service_is_blocked_by_default(self):
+        self.assertEqual(self.proxy_env("--components", "hunter"), 'AGENTIC_HUNTER_IMDS_ALLOWED: "false"')
+
+    def test_hunter_imds_on_reaches_the_proxy(self):
+        self.assertEqual(self.proxy_env("--components", "hunter", "--hunter-imds", "on"),
+                         'AGENTIC_HUNTER_IMDS_ALLOWED: "true"')
+
+    def test_hunter_imds_is_ignored_without_hunter(self):
+        self.assertEqual(self.proxy_env("--components", "remediation", "--hunter-imds", "on"),
+                         'AGENTIC_HUNTER_IMDS_ALLOWED: "false"')
+
+
 class ImageRefTest(unittest.TestCase):
     def args(self, *argv: str):
         args, _ = gen.load_config(["--edition", "enterprise", *argv])

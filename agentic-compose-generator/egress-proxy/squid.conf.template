@@ -74,6 +74,12 @@ acl orchestrator_port port @@ORCHESTRATOR_PORT@@
 acl locator_renewal urlpath_regex ^/artifact-locators\?([^&]*&)*jobId=[^&]+
 http_access allow runtime_client orchestrator_host orchestrator_port locator_renewal
 
+# EC2 instance-role credentials for Hunter, only when the bundle was generated with --hunter-imds on.
+# Plain http, so Squid sees the request line: the IMDSv2 token request and the role-credentials
+# lookup are admitted and nothing else the metadata service serves. This is the one exception to
+# link_local above, and it is Hunter's alone.
+@@HUNTER_IMDS_RULES@@
+
 http_access deny all
 
 # A policy gateway, not a cache.

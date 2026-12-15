@@ -16,6 +16,7 @@ SQS_SCHEME="${AGENTIC_SQS_PROXY_SCHEME:-http}"
 STORAGE_PORT="${AGENTIC_STORAGE_ALLOWED_PORT:-}"
 ORCHESTRATOR_HOST="${AGENTIC_ORCHESTRATOR_PROXY_HOST:-orchestrator}"
 ORCHESTRATOR_PORT="${AGENTIC_ORCHESTRATOR_PROXY_PORT:-8080}"
+HUNTER_IMDS="${AGENTIC_HUNTER_IMDS_ALLOWED:-false}"
 
 if [ -z "$LLM_DOMAINS" ]; then
   echo "egress-proxy: AGENTIC_LLM_ALLOWED_DOMAINS is empty — every outbound request would be denied," \
@@ -72,6 +73,14 @@ case "$ORCHESTRATOR_PORT" in
   *) ;;
 esac
 
+case "$HUNTER_IMDS" in
+  true|false) ;;
+  *)
+    echo "egress-proxy: refusing AGENTIC_HUNTER_IMDS_ALLOWED '$HUNTER_IMDS' (expected true or false)" >&2
+    exit 1
+    ;;
+esac
+
 # Storage is optional (blank while the stack still uses the local volume) but comes as a pair: its
 # rules below are scoped to the storage port, so a domain without one could never be reached.
 if [ -n "$STORAGE_DOMAIN" ] && [ -z "$STORAGE_PORT" ]; then
@@ -123,6 +132,29 @@ acl storage_port port ${STORAGE_PORT}"
   storage_http_rule="http_access allow storage_host storage_port !link_local"
 fi
 
+# Off by default: the metadata service is where an instance role's credentials live, so no runtime
+# may reach it. On, Hunter alone may make the two requests the AWS SDKs use to read them: the IMDSv2
+# token (PUT) and the role-credentials lookup (GET). The role name is IAM's own charset, without
+# "/", and a "." or ".." segment is refused, so the path can't climb out of the credentials prefix.
+# imds_host names the address as the request spells it, so a hostname that merely resolves there
+# doesn't match. hunter_client is anchored on the service name inside Docker's reverse-DNS answer,
+# "<project>-hunter-runtime-<n>.<network>": a bare substring would also match the remediation
+# runtime of a project whose own name contains hunter-runtime. [.] rather than a backslash, which
+# the awk -v below would process.
+imds_rules="# Hunter may not reach the instance metadata service: the bundle was generated without --hunter-imds on."
+if [ "$HUNTER_IMDS" = true ]; then
+  imds_rules="acl hunter_client srcdom_regex -i (^|-)hunter-runtime(-[0-9]+)?[.]
+acl imds_host dstdomain -n 169.254.169.254
+acl imds_port port 80
+acl imds_token_path urlpath_regex ^/latest/api/token\$
+acl imds_credentials_path urlpath_regex ^/latest/meta-data/iam/security-credentials/[A-Za-z0-9+=,.@_-]*\$
+acl imds_dot_segment urlpath_regex /[.][.]?$
+acl imds_put method PUT
+acl imds_get method GET
+http_access allow hunter_client imds_host imds_port imds_token_path imds_put
+http_access allow hunter_client imds_host imds_port imds_credentials_path !imds_dot_segment imds_get"
+fi
+
 # One line per distinct port: the same port twice (SonarQube on 443, say) would only be noise.
 safe_port_lines=""
 for port in 80 443 "$SQS_PORT" "$ORCHESTRATOR_PORT" ${STORAGE_PORT:+"$STORAGE_PORT"}; do
@@ -147,20 +179,21 @@ else
 fi
 
 awk -v repl="$acl_lines" -v safe_ports="$safe_port_lines" -v sqs_tunnel="$sqs_tunnel_rule" \
-  -v storage_acls="$storage_acl_lines" -v storage_tunnel="$storage_tunnel_rule" -v storage_http="$storage_http_rule" \
+  -v imds_rules="$imds_rules" -v storage_acls="$storage_acl_lines" -v storage_tunnel="$storage_tunnel_rule" -v storage_http="$storage_http_rule" \
   -v sqs_host="$SQS_HOST" -v sqs_port="$SQS_PORT" \
   -v orch_host="$ORCHESTRATOR_HOST" -v orch_port="$ORCHESTRATOR_PORT" '
   { if ($0 == "@@LLM_ACL_LINES@@") { print repl; next }
     if ($0 == "@@STORAGE_ACL_LINES@@") { print storage_acls; next }
     if ($0 == "@@STORAGE_TUNNEL_RULE@@") { if (storage_tunnel != "") print storage_tunnel; next }
     if ($0 == "@@STORAGE_HTTP_RULE@@") { if (storage_http != "") print storage_http; next }
+    if ($0 == "@@HUNTER_IMDS_RULES@@") { print imds_rules; next }
     if ($0 == "@@SAFE_PORT_LINES@@") { printf "%s", safe_ports; next }
     if ($0 == "@@SQS_TUNNEL_RULE@@") { printf "%s", sqs_tunnel; next }
     gsub(/@@SQS_HOST@@/, sqs_host); gsub(/@@SQS_PORT@@/, sqs_port);
     gsub(/@@ORCHESTRATOR_HOST@@/, orch_host); gsub(/@@ORCHESTRATOR_PORT@@/, orch_port); print }' \
   "$TEMPLATE" > "$TARGET"
 
-echo "egress-proxy: allowlisting $(printf '%s' "$LLM_DOMAINS" | awk '{ gsub(/,/, " "); print }') on 80/443${STORAGE_DOMAIN:+, $STORAGE_DOMAIN on $STORAGE_PORT}"
+echo "egress-proxy: allowlisting $(printf '%s' "$LLM_DOMAINS" | awk '{ gsub(/,/, " "); print }') on 80/443${STORAGE_DOMAIN:+, $STORAGE_DOMAIN on $STORAGE_PORT}$([ "$HUNTER_IMDS" = true ] && echo ", the instance metadata service for hunter-runtime")"
 
 # The binary is squid in the 6.x images and squid-gnutls in the 7.x rocks.
 exec "$(command -v squid || command -v squid-gnutls)" -N -f "$TARGET" "$@"
