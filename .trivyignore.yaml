@@ -100,6 +100,13 @@ vulnerabilities:
       fix on 2026-12-07, but the base image (last updated 2026-12-04) still ships the affected
       version. Tracked in SONAR-33730; remove once the base image ships the fixed package.
     expired_at: 2026-12-23
+  - id: CVE-2026-148636
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image rebuilt on 2026-12-16 still ships the affected version.
+      Tracked in SONAR-33818; remove once the base image ships the fixed package.
+    expired_at: 2026-12-31
   - id: CVE-2026-18477
     statement: >-
       Owner: emma.mansalier@sonarsource.com. Justification: Ubuntu base OS package; the fix
@@ -114,6 +121,13 @@ vulnerabilities:
       eclipse-temurin:25-jdk-noble base image build is available as of 2026-12-10 (last
       pushed 2026-12-04). Resolved by the next base image rebuild. Tracked in SONAR-33752.
     expired_at: 2026-12-17
+  - id: CVE-2026-40558
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image rebuilt on 2026-12-16 still ships the affected version.
+      Tracked in SONAR-33818; remove once the base image ships the fixed package.
+    expired_at: 2026-12-31
   - id: CVE-2026-76642
     statement: >-
       Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
@@ -128,3 +142,10 @@ vulnerabilities:
       the fix, but the base image used by the 2026-12-04 build still ships the affected version.
       Tracked in SONAR-33691; remove once the base image ships the fixed package.
     expired_at: 2026-12-18
+  - id: CVE-2026-91094
+    statement: >-
+      Owner: hatem.amairi@sonarsource.com. Justification: Ubuntu 24.04 base-image
+      (eclipse-temurin:25-jdk-noble) OS package with known security issues. Ubuntu has published
+      the fix, but the base image rebuilt on 2026-12-16 still ships the affected version.
+      Tracked in SONAR-33818; remove once the base image ships the fixed package.
+    expired_at: 2026-12-31

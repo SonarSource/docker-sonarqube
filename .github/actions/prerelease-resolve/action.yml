@@ -1,0 +1,43 @@
+name: 'Resolve pre-release builds'
+description: 'Find the newest build of each line that passed QA, and the commits of its Dockerfiles and chart'
+inputs:
+  lines:
+    description: 'Comma-separated lines: master, release/X.Y'
+    required: true
+  build:
+    description: 'A build number to use instead of the newest that passed QA (one line only)'
+    required: false
+    default: ''
+  tooling-sha:
+    description: 'The docker-sonarqube commit these actions come from'
+    required: true
+  artifactory-url:
+    description: 'Artifactory base URL'
+    required: true
+  artifactory-token:
+    description: 'Artifactory token allowed to search the builds'
+    required: true
+outputs:
+  bom:
+    description: 'The resolved builds and commits, as JSON'
+    value: ${{ steps.resolve.outputs.bom }}
+  bom-file:
+    description: 'Path of the same JSON in a file'
+    value: ${{ steps.resolve.outputs.bom-file }}
+runs:
+  using: 'composite'
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        LINES: ${{ inputs.lines }}
+        BUILD: ${{ inputs.build }}
+        TOOLING_SHA: ${{ inputs.tooling-sha }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory-url }}
+        ARTIFACTORY_ACCESS_TOKEN: ${{ inputs.artifactory-token }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        bom_file="${RUNNER_TEMP}/prerelease-bom.json"
+        python3 "${GITHUB_ACTION_PATH}/../../workflows/scripts/prerelease.py" resolve \
+          --lines "${LINES}" --build "${BUILD}" --tooling-sha "${TOOLING_SHA}" --output "${bom_file}"
+        echo "bom-file=${bom_file}" >> "${GITHUB_OUTPUT}"
