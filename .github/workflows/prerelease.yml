@@ -35,7 +35,7 @@ permissions:
 jobs:
   resolve:
     name: Resolve the release candidates
-    runs-on: github-ubuntu-latest-s
+    runs-on: sonar-xs
     permissions:
       id-token: write
       contents: read
@@ -100,7 +100,7 @@ jobs:
     name: Test ${{ matrix.line }} ${{ matrix.edition }} ${{ matrix.version }} (${{ matrix.arch }})
     needs: resolve
     if: ${{ fromJSON(needs.resolve.outputs.count) > 0 }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'github-ubuntu-24.04-arm-s' || 'github-ubuntu-latest-s' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'github-ubuntu-24.04-arm-s' || 'warp-custom-ubuntu-24-04' }}
     permissions:
       id-token: write
       contents: read
@@ -174,7 +174,7 @@ jobs:
     name: Start the Helm chart tests
     needs: resolve
     if: ${{ github.event_name == 'schedule' || inputs.helm }}
-    runs-on: github-ubuntu-latest-s
+    runs-on: sonar-xs
     permissions:
       id-token: write
     steps:
@@ -198,7 +198,7 @@ jobs:
     name: Collect the failures
     needs: [resolve, test, helm]
     if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
-    runs-on: github-ubuntu-latest-s
+    runs-on: sonar-xs
     permissions:
       contents: read
       actions: read
