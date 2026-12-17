@@ -1,0 +1,226 @@
+name: Pre-release images
+run-name: ${{ github.event_name == 'schedule' && 'Pre-release images (nightly)' || format('Pre-release images ({0})', inputs.lines || 'all lines') }}
+
+# Builds the images of each supported line from that line's Dockerfiles and the newest build of
+# its SonarQube branch that passed QA, then runs run-tests.sh on them. The images are not pushed.
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      lines:
+        description: 'Lines to test, comma-separated (empty: every supported branch)'
+        type: string
+        default: ''
+      build:
+        description: 'Build number to test instead of the newest that passed QA (one line only)'
+        type: string
+        default: ''
+      force:
+        description: 'Also run the jobs that already passed with the same builds'
+        type: boolean
+        default: false
+      helm:
+        description: 'Also run the Helm chart tests with the same builds'
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve the release candidates
+    runs-on: github-ubuntu-latest-s
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    outputs:
+      bom: ${{ steps.resolve.outputs.bom }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      count: ${{ steps.matrix.outputs.count }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: secrets
+        name: Retrieve secrets from Vault
+        uses: SonarSource/vault-action-wrapper@v3
+        with:
+          secrets: |
+            development/artifactory/token/{REPO_OWNER_NAME_DASH}-private-reader access_token | artifactory_token;
+            development/kv/data/repox url | artifactory_url;
+
+      - id: lines
+        name: Pick the lines
+        env:
+          LINES: ${{ inputs.lines }}
+        run: |
+          if [[ -z "${LINES}" ]]; then
+            LINES=$(jq -r '.supported_branches | join(",")' .github/supported_branches.json)
+          fi
+          echo "lines=${LINES}" >> "${GITHUB_OUTPUT}"
+
+      - id: resolve
+        name: Resolve the builds
+        uses: ./.github/actions/prerelease-resolve
+        with:
+          lines: ${{ steps.lines.outputs.lines }}
+          build: ${{ inputs.build }}
+          tooling-sha: ${{ github.sha }}
+          artifactory-url: ${{ fromJSON(steps.secrets.outputs.vault).artifactory_url }}
+          artifactory-token: ${{ fromJSON(steps.secrets.outputs.vault).artifactory_token }}
+
+      # A job that passed saves a cache entry named after its key; those are skipped.
+      - name: List the jobs that already passed
+        if: ${{ !inputs.force }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?key=prerelease-docker-&ref=${GITHUB_REF}&per_page=100" \
+            --jq '.actions_caches[].key' > "${RUNNER_TEMP}/done.txt"
+
+      - id: matrix
+        name: Plan the jobs
+        env:
+          BOM_FILE: ${{ steps.resolve.outputs.bom-file }}
+        run: |
+          python3 .github/workflows/scripts/prerelease.py matrix --bom "${BOM_FILE}" --kind docker --done "${RUNNER_TEMP}/done.txt"
+
+  test:
+    name: Test ${{ matrix.line }} ${{ matrix.edition }} ${{ matrix.version }} (${{ matrix.arch }})
+    needs: resolve
+    if: ${{ fromJSON(needs.resolve.outputs.count) > 0 }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'github-ubuntu-24.04-arm-s' || 'github-ubuntu-latest-s' }}
+    permissions:
+      id-token: write
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout the line
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.docker_sha }}
+          path: line
+          persist-credentials: false
+
+      - id: secrets
+        name: Retrieve secrets from Vault
+        uses: SonarSource/vault-action-wrapper@v3
+        with:
+          secrets: |
+            development/artifactory/token/{REPO_OWNER_NAME_DASH}-private-reader access_token | artifactory_token;
+            development/kv/data/repox url | artifactory_url;
+            development/kv/data/docker/sonardockerrw username | docker_username;
+            development/kv/data/docker/sonardockerrw access_token_rwd | docker_password;
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          username: ${{ fromJSON(steps.secrets.outputs.vault).docker_username }}
+          password: ${{ fromJSON(steps.secrets.outputs.vault).docker_password }}
+
+      - name: Set up system for Elasticsearch
+        run: sudo sysctl -w vm.max_map_count=524288
+
+      - name: Build the images
+        uses: ./.github/actions/prerelease-build
+        with:
+          edition: ${{ matrix.edition }}
+          version: ${{ matrix.version }}
+          zip: ${{ matrix.zip }}
+          dockerfiles: line
+          image: sonarqube-prerelease:${{ matrix.version }}-${{ matrix.edition }}
+          artifactory-url: ${{ fromJSON(steps.secrets.outputs.vault).artifactory_url }}
+          artifactory-token: ${{ fromJSON(steps.secrets.outputs.vault).artifactory_token }}
+
+      # This branch's run-tests.sh (it checks the version), with the line's compose file.
+      - name: Run the tests
+        env:
+          IMAGE: sonarqube-prerelease:${{ matrix.version }}-${{ matrix.edition }}
+          TEST_NAME: ${{ matrix.test }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          cp run-tests.sh line/run-tests.sh
+          line/run-tests.sh "${IMAGE}" "${TEST_NAME}" "${VERSION}"
+
+      - name: Record the pass
+        env:
+          KEY: ${{ matrix.key }}
+        run: echo "${KEY}" > "${RUNNER_TEMP}/prerelease-pass"
+
+      - name: Save the pass
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/prerelease-pass
+          key: ${{ matrix.key }}
+
+  helm:
+    name: Start the Helm chart tests
+    needs: resolve
+    if: ${{ github.event_name == 'schedule' || inputs.helm }}
+    runs-on: github-ubuntu-latest-s
+    permissions:
+      id-token: write
+    steps:
+      - id: secrets
+        name: Retrieve secrets from Vault
+        uses: SonarSource/vault-action-wrapper@v3
+        with:
+          secrets: |
+            development/github/token/{REPO_OWNER_NAME_DASH}-community-build-trigger token | trigger_token;
+
+      - name: Start the Helm chart tests with the same builds
+        env:
+          GH_TOKEN: ${{ fromJSON(steps.secrets.outputs.vault).trigger_token }}
+          BOM: ${{ needs.resolve.outputs.bom }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          gh workflow run prerelease.yml --repo SonarSource/helm-chart-sonarqube --ref master \
+            -f bom="${BOM}" -f force="${FORCE}"
+
+  failures:
+    name: Collect the failures
+    needs: [resolve, test, helm]
+    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    runs-on: github-ubuntu-latest-s
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      message: ${{ steps.message.outputs.message }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: message
+        name: Name the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion}' -c > "${RUNNER_TEMP}/jobs.jsonl"
+          python3 .github/workflows/scripts/prerelease.py failures --jobs "${RUNNER_TEMP}/jobs.jsonl" --run-url "${RUN_URL}"
+
+  notify-slack-on-failure:
+    name: Notify on Failure
+    needs: [failures]
+    if: ${{ always() && needs.failures.result == 'success' }}
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/slack_notify.yml
+    with:
+      title: Pre-release tests failed
+      message: ${{ fromJSON(needs.failures.outputs.message) }}

@@ -8,10 +8,11 @@ port=9000
 
 print_usage() {
     cat << EOF
-usage: ${0} [IMAGE...]
+usage: ${0} IMAGE [docker|docker-compose] [EXPECTED_VERSION]
 
 examples:
        ${0} 7.6-community
+       ${0} sonarqube:2026.5.0-datacenter docker-compose 2026.5.0.112233
 EOF
 }
 
@@ -91,6 +92,19 @@ wait_for_sonarqube_dce() {
     [[ "${sonarqube_up}" = yes ]]
 }
 
+# Fails when EXPECTED_VERSION is set and the server reports another version.
+check_version() {
+    local image="${1}" actual
+
+    [[ -n "${expected_version}" ]] || return 0
+    actual=$(curl -s "localhost:${port}/api/server/version")
+    if [[ "${actual}" != "${expected_version}" ]]; then
+        warn "${image}: server version is '${actual}', expected '${expected_version}'"
+        return 1
+    fi
+    info "${image}: server version is ${actual}"
+}
+
 sanity_check_image() {
     local image="${1}" id result
     local test_case="${2}"
@@ -99,7 +113,7 @@ sanity_check_image() {
         id=$(docker run -d -p "${port}:9000" "${image}")
         info "${image}: container started: ${id}"
 
-        if wait_for_sonarqube "${image}"; then
+        if wait_for_sonarqube "${image}" && check_version "${image}"; then
             info "${image}: OK !"
             result=ok
         else
@@ -117,7 +131,7 @@ sanity_check_image() {
         export PORT="${port}"
         export IMAGE="${1}"
         docker compose up -d sonarqube
-        if wait_for_sonarqube_dce "${image}"; then
+        if wait_for_sonarqube_dce "${image}" && check_version "${image}-app"; then
             info "${image}-app: OK !"
             result=ok
         else
@@ -149,6 +163,7 @@ fi
 
 image="${1}"
 test_case="${2:-docker}"
+expected_version="${3:-}"
 results=()
 
 if sanity_check_image "${image}" "${test_case}"; then
