@@ -77,13 +77,17 @@ jobs:
           artifactory-token: ${{ fromJSON(steps.secrets.outputs.vault).artifactory_token }}
 
       # A job that passed saves a cache entry named after its key; those are skipped.
+      # Without the list, every job runs.
       - name: List the jobs that already passed
         if: ${{ !inputs.force }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?key=prerelease-docker-&ref=${GITHUB_REF}&per_page=100" \
-            --jq '.actions_caches[].key' > "${RUNNER_TEMP}/done.txt"
+          if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?key=prerelease-docker-&ref=${GITHUB_REF}&per_page=100" \
+            --jq '.actions_caches[].key' > "${RUNNER_TEMP}/done.txt"; then
+            echo "::warning::Could not list the jobs that already passed: running them all"
+            : > "${RUNNER_TEMP}/done.txt"
+          fi
 
       - id: matrix
         name: Plan the jobs
