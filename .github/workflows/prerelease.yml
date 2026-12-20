@@ -120,7 +120,6 @@ jobs:
     permissions:
       id-token: write
       contents: read
-      actions: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
