@@ -205,8 +205,12 @@ def slug(text):
 
 
 def matrix(bom, kind, done=()):
-    """The jobs still to run: one per line, edition and architecture (docker) or line and chart (helm)."""
+    """The jobs still to run: one per line, edition and architecture (docker) or line and chart (helm).
+
+    A job is skipped when its key passed already: same build, Dockerfiles, chart and tooling commits.
+    """
     done = set(done)
+    tooling = (bom.get('tooling_sha') or 'none')[:12]
     include = []
     for entry in bom['lines']:
         builds = entry['builds']
@@ -217,7 +221,7 @@ def matrix(bom, kind, done=()):
                         'line': entry['line'], 'edition': edition, 'arch': arch,
                         'test': 'docker-compose' if edition == 'datacenter' else 'docker',
                         'version': found['version'], 'zip': found['path'], 'docker_sha': entry['docker_sha'],
-                        'key': f"prerelease-docker-{slug(entry['line'])}-{edition}-{arch}-{found['version']}-{entry['docker_sha'][:12]}",
+                        'key': f"prerelease-docker-{slug(entry['line'])}-{edition}-{arch}-{found['version']}-{entry['docker_sha'][:12]}-{tooling}",
                     })
         elif kind == 'helm':
             for chart, editions in CHART_EDITIONS.items():
@@ -226,7 +230,7 @@ def matrix(bom, kind, done=()):
                 include.append({
                     'line': entry['line'], 'chart': chart, 'builds': needed,
                     'docker_sha': entry['docker_sha'], 'chart_sha': entry['chart_sha'],
-                    'key': f"prerelease-helm-{slug(entry['line'])}-{chart}-{versions}-{entry['docker_sha'][:12]}-{entry['chart_sha'][:12]}",
+                    'key': f"prerelease-helm-{slug(entry['line'])}-{chart}-{versions}-{entry['docker_sha'][:12]}-{entry['chart_sha'][:12]}-{tooling}",
                 })
         else:
             raise PrereleaseError(f"unknown kind '{kind}'")

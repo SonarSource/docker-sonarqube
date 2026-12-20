@@ -232,7 +232,7 @@ def test_the_github_token_is_sent_when_set(monkeypatch):
 
 def two_line_bom():
     zips = {**zips_for("master", "137309"), **zips_for("branch-2026.5", "136938", community=False)}
-    return prerelease.resolve(["master", "release/2026.5"], post=fake_repox(zips), get=fake_github)
+    return prerelease.resolve(["master", "release/2026.5"], tooling_sha="t" * 40, post=fake_repox(zips), get=fake_github)
 
 
 def test_docker_jobs_cover_each_edition_on_both_architectures():
@@ -248,10 +248,10 @@ def test_docker_jobs_cover_each_edition_on_both_architectures():
         "line": "master", "edition": "developer", "arch": "amd64", "test": "docker",
         "version": "2027.1.0.137309", "docker_sha": "d" * 40,
         "zip": "sonarsource-private-builds/com/sonarsource/sonarqube/sonarqube-developer/2027.1.0.137309/sonarqube-developer-2027.1.0.137309.zip",
-        "key": "prerelease-docker-master-developer-amd64-2027.1.0.137309-dddddddddddd",
+        "key": "prerelease-docker-master-developer-amd64-2027.1.0.137309-dddddddddddd-tttttttttttt",
     }
     assert {j["key"] for j in include if j["line"] == "release/2026.5"} >= {
-        "prerelease-docker-release-2026.5-enterprise-arm64-2026.5.7.136938-dddddddddddd"}
+        "prerelease-docker-release-2026.5-enterprise-arm64-2026.5.7.136938-dddddddddddd-tttttttttttt"}
 
 
 def test_jobs_that_already_passed_are_skipped():
@@ -274,6 +274,16 @@ def test_a_new_build_or_a_new_dockerfile_commit_runs_again():
         ("release/2026.5", "datacenter")}
 
 
+@pytest.mark.parametrize("kind", ["docker", "helm"])
+def test_a_new_tooling_commit_runs_every_job_again(kind):
+    bom = two_line_bom()
+    done = [j["key"] for j in prerelease.matrix(bom, kind)[0]["include"]]
+    assert prerelease.matrix(bom, kind, done)[0]["include"] == []
+    bom["tooling_sha"] = "u" * 40
+    jobs, skipped = prerelease.matrix(bom, kind, done)
+    assert skipped == 0 and len(jobs["include"]) == len(done)
+
+
 def test_helm_jobs_are_one_per_chart_with_the_images_it_needs():
     jobs, _ = prerelease.matrix(two_line_bom(), "helm")
     by_job = {(j["line"], j["chart"]): j for j in jobs["include"]}
@@ -283,7 +293,7 @@ def test_helm_jobs_are_one_per_chart_with_the_images_it_needs():
     assert sorted(by_job[("release/2026.5", "sonarqube")]["builds"]) == ["developer", "enterprise"]
     assert sorted(by_job[("master", "sonarqube-dce")]["builds"]) == ["datacenter"]
     assert by_job[("master", "sonarqube-dce")]["key"] == (
-        "prerelease-helm-master-sonarqube-dce-datacenter2027.1.0.137309-dddddddddddd-cccccccccccc")
+        "prerelease-helm-master-sonarqube-dce-datacenter2027.1.0.137309-dddddddddddd-cccccccccccc-tttttttttttt")
 
 
 def test_an_unknown_kind_fails():
@@ -523,7 +533,7 @@ def test_resolve_and_matrix_write_their_outputs(tmp_path, monkeypatch):
     bom = json.loads(bom_file.read_text())
     assert bom["lines"][0]["builds"]["community"]["version"] == "27.1.0.137309"
     done = tmp_path / "done.txt"
-    done.write_text("prerelease-docker-master-developer-amd64-2027.1.0.137309-dddddddddddd\n")
+    done.write_text("prerelease-docker-master-developer-amd64-2027.1.0.137309-dddddddddddd-tttttttttttt\n")
     assert prerelease.main(["matrix", "--bom", str(bom_file), "--kind", "docker", "--done", str(done)]) == 0
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert json.loads(outputs["bom"]) == bom
