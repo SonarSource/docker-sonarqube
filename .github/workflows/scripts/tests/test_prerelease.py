@@ -325,7 +325,7 @@ def docker(tmp_path, monkeypatch):
     script.write_text(f"""#!/usr/bin/env bash
 echo "$*" >> {log}
 case "$1" in
-  run) echo server-id ;;
+  run) [[ -z "$FAIL_RUN" ]] || {{ echo "$FAIL_RUN" >&2; exit 125; }}; echo server-id ;;
   inspect) echo "${{INSPECT_IP-172.17.0.9}}" ;;
   build) ctx="${{@: -1}}"; cp "$ctx/Dockerfile" "{tmp_path}/built-$(basename "$ctx").Dockerfile"; [[ -z "$FAIL_BUILD" ]] ;;
 esac
@@ -440,6 +440,16 @@ def test_resolve_and_matrix_write_their_outputs(tmp_path, monkeypatch):
 def test_errors_are_reported_as_github_annotations(capsys):
     assert prerelease.main(["resolve", "--lines", "main", "--output", "/dev/null"]) == 1
     assert "::error::'main' is not a supported line" in capsys.readouterr().out
+
+
+def test_a_failed_docker_command_is_reported_with_its_error(repox, docker, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FAIL_RUN", "toomanyrequests: You have reached your pull rate limit")
+    publish(repox, DCE_ZIP)
+    assert prerelease.main(["build", "--edition", "datacenter", "--version", "2027.1.0.137309", "--zip", DCE_ZIP,
+                            "--dockerfiles", str(REPO_ROOT), "--image", "sq-pre:x", "--work", str(tmp_path / "work")]) == 1
+    [annotation] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::error::")]
+    assert annotation.startswith("::error::docker run --detach --rm --volume ")
+    assert annotation.endswith("exited with 125: toomanyrequests: You have reached your pull rate limit")
 
 
 def test_the_failure_message_names_the_failed_jobs(tmp_path, monkeypatch):

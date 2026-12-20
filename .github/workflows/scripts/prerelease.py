@@ -349,6 +349,13 @@ def main(argv=None):
     except PrereleaseError as error:
         print(f'::error::{error}')
         return 1
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or '').strip()
+        if detail:
+            print(detail)
+        message = f"{' '.join(error.cmd)} exited with {error.returncode}" + (f': {detail}' if detail else '')
+        print('::error::' + message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+        return 1
     return 0
 
 
