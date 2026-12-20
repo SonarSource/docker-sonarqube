@@ -151,25 +151,40 @@ def test_several_lines_are_resolved_in_order():
     assert [entry["line"] for entry in bom["lines"]] == ["master", "release/2026.1"]
 
 
-def test_master_without_a_community_build_fails():
+def unresolved(lines, zips):
+    bom = prerelease.resolve(lines, post=fake_repox(zips), get=fake_github)
+    return {entry["line"]: entry["error"] for entry in bom["unresolved"]}
+
+
+def test_master_without_a_community_build_is_unresolved():
     zips = zips_for("master", "137309", community=False)
-    with pytest.raises(prerelease.PrereleaseError, match="no community zip on master that passed QA"):
-        prerelease.resolve(["master"], post=fake_repox(zips), get=fake_github)
+    assert unresolved(["master"], zips) == {"master": "no community zip on master that passed QA"}
 
 
-def test_a_missing_commercial_edition_fails():
+def test_a_missing_commercial_edition_is_unresolved():
     zips = zips_for("branch-2025.4", "136828", community=False)
     del zips[("sonar-enterprise-sqs", "branch-2025.4", "com/sonarsource/sonarqube/sonarqube-enterprise")]
-    with pytest.raises(prerelease.PrereleaseError, match="no enterprise zip on branch-2025.4"):
-        prerelease.resolve(["release/2025.4"], post=fake_repox(zips), get=fake_github)
+    assert unresolved(["release/2025.4"], zips) == {"release/2025.4": "no enterprise zip on branch-2025.4 that passed QA"}
+
+
+def test_a_line_without_a_build_does_not_stop_the_other_lines():
+    zips = {**zips_for("master", "137309"), **zips_for("branch-2026.1", "136923", community=False)}
+    bom = prerelease.resolve(["master", "release/2025.4", "release/2026.1"], post=fake_repox(zips), get=fake_github)
+    assert [entry["line"] for entry in bom["lines"]] == ["master", "release/2026.1"]
+    assert bom["unresolved"] == [{"line": "release/2025.4", "error": "no developer zip on branch-2025.4 that passed QA"}]
+
+
+def test_an_unsupported_line_still_stops_the_run():
+    with pytest.raises(prerelease.PrereleaseError, match="'main' is not a supported line"):
+        prerelease.resolve(["master", "main"], post=lambda *a, **k: pytest.fail("no request expected"), get=fake_github)
 
 
 def test_editions_without_a_shared_build_fail():
     zips = zips_for("master", "137309")
     zips[("sonar-enterprise-sqs", "master", "com/sonarsource/sonarqube/sonarqube-datacenter")] = "2027.1.0.137308"
-    with pytest.raises(prerelease.PrereleaseError,
-                       match=r"master: no build that passed QA has every edition \(newest: developer 137309, enterprise 137309, datacenter 137308, community 137309\)"):
-        prerelease.resolve(["master"], post=fake_repox(zips), get=fake_github)
+    assert unresolved(["master"], zips) == {
+        "master": "master: no build that passed QA has every edition "
+                  "(newest: developer 137309, enterprise 137309, datacenter 137308, community 137309)"}
 
 
 def test_a_community_build_promoted_later_uses_the_newest_build_every_edition_has():
@@ -513,7 +528,20 @@ def test_resolve_and_matrix_write_their_outputs(tmp_path, monkeypatch):
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert json.loads(outputs["bom"]) == bom
     assert outputs["count"] == "7"
+    assert outputs["unresolved"] == ""
     assert len(json.loads(outputs["matrix"])["include"]) == 7
+
+
+def test_a_line_without_a_build_is_an_annotation_and_an_output(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(prerelease, "http", lambda url, data=None, headers=None: (
+        fake_repox(zips_for("master", "137309"))(url, data, headers) if data else fake_github(url, headers)))
+    assert prerelease.main(["resolve", "--lines", "master,release/2025.4", "--output", str(tmp_path / "bom.json")]) == 0
+    assert "::error::release/2025.4: no developer zip on branch-2025.4 that passed QA" in capsys.readouterr().out
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert outputs["unresolved"] == "release/2025.4"
+    assert [entry["line"] for entry in json.loads(outputs["bom"])["lines"]] == ["master"]
 
 
 def test_errors_are_reported_as_github_annotations(capsys):

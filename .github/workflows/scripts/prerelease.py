@@ -6,6 +6,7 @@ Dockerfiles, on the runner that tests them, and never pushed.
 
 Usage:
     prerelease.py resolve --lines master,release/2026.5 [--build N] [--tooling-sha SHA] --output bom.json
+        (a line without a build is listed in the `unresolved` output; the others are still resolved)
     prerelease.py matrix --bom bom.json --kind docker|helm [--done done.txt]
     prerelease.py build --edition E --version V --zip REPO/PATH.zip --dockerfiles DIR --image NAME:TAG --work DIR
     prerelease.py failures --jobs jobs.jsonl --run-url URL
@@ -173,23 +174,29 @@ def commit_sha(repository, ref, get=None):
 
 
 def resolve(lines, build=None, tooling_sha=None, post=None, get=None):
-    """The bill of materials: for each line, its zips and the commits of its Dockerfiles and chart."""
+    """The bill of materials: for each line, its zips and the commits of its Dockerfiles and chart.
+
+    A line that can't be resolved goes to `unresolved` with its error; the other lines are still tested.
+    """
     if build and len(lines) != 1:
         raise PrereleaseError('--build applies to one line only')
     if build and not BUILD_NUMBER.match(build):
         raise PrereleaseError(f"'{build}' is not a build number like 137309")
-    bom = {'schema': 1, 'tooling_sha': tooling_sha, 'lines': []}
-    for line in lines:
-        branch = sonar_branch(line)
-        editions = [e for e in EDITIONS if e not in MASTER_ONLY_EDITIONS or branch == 'master']
-        builds = pick_builds(branch, editions, build, post)
-        bom['lines'].append({
-            'line': line,
-            'sonar_branch': branch,
-            'docker_sha': commit_sha(DOCKER_REPOSITORY, line, get),
-            'chart_sha': commit_sha(CHART_REPOSITORY, line, get),
-            'builds': builds,
-        })
+    branches = {line: sonar_branch(line) for line in lines}
+    bom = {'schema': 1, 'tooling_sha': tooling_sha, 'lines': [], 'unresolved': []}
+    for line, branch in branches.items():
+        try:
+            editions = [e for e in EDITIONS if e not in MASTER_ONLY_EDITIONS or branch == 'master']
+            builds = pick_builds(branch, editions, build, post)
+            bom['lines'].append({
+                'line': line,
+                'sonar_branch': branch,
+                'docker_sha': commit_sha(DOCKER_REPOSITORY, line, get),
+                'chart_sha': commit_sha(CHART_REPOSITORY, line, get),
+                'builds': builds,
+            })
+        except PrereleaseError as error:
+            bom['unresolved'].append({'line': line, 'error': str(error)})
     return bom
 
 
@@ -352,7 +359,10 @@ def main(argv=None):
             args.output.write_text(json.dumps(bom, indent=2) + '\n')
             for entry in bom['lines']:
                 print(f"{entry['line']}: " + ', '.join(f"{e} {b['version']}" for e, b in entry['builds'].items()))
-            write_outputs({'bom': json.dumps(bom, separators=(',', ':'))})
+            for entry in bom['unresolved']:
+                print(f"::error::{entry['line']}: {entry['error']}")
+            write_outputs({'bom': json.dumps(bom, separators=(',', ':')),
+                           'unresolved': ','.join(entry['line'] for entry in bom['unresolved'])})
         elif args.command == 'matrix':
             done = args.done.read_text().split() if args.done and args.done.exists() else []
             jobs, skipped = matrix(json.loads(args.bom.read_text()), args.kind, done)

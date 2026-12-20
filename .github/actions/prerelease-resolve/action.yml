@@ -24,6 +24,9 @@ outputs:
   bom-file:
     description: 'Path of the same JSON in a file'
     value: ${{ steps.resolve.outputs.bom-file }}
+  unresolved:
+    description: 'Comma-separated lines without a build to test (left out of the BOM)'
+    value: ${{ steps.resolve.outputs.unresolved }}
 runs:
   using: 'composite'
   steps:

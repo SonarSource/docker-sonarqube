@@ -42,6 +42,7 @@ jobs:
       actions: read
     outputs:
       bom: ${{ steps.resolve.outputs.bom }}
+      unresolved: ${{ steps.resolve.outputs.unresolved }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       count: ${{ steps.matrix.outputs.count }}
     steps:
@@ -95,6 +96,21 @@ jobs:
           BOM_FILE: ${{ steps.resolve.outputs.bom-file }}
         run: |
           python3 .github/workflows/scripts/prerelease.py matrix --bom "${BOM_FILE}" --kind docker --done "${RUNNER_TEMP}/done.txt"
+
+  # A line without a build fails here; the other lines are still tested.
+  unresolved:
+    name: No build for ${{ needs.resolve.outputs.unresolved }}
+    needs: resolve
+    if: ${{ needs.resolve.outputs.unresolved != '' }}
+    runs-on: sonar-xs
+    permissions: {}
+    steps:
+      - name: Report the lines without a build
+        env:
+          UNRESOLVED: ${{ needs.resolve.outputs.unresolved }}
+        run: |
+          echo "::error::No build to test for ${UNRESOLVED}: the Resolve job's log says why"
+          exit 1
 
   test:
     name: Test ${{ matrix.line }} ${{ matrix.edition }} ${{ matrix.version }} (${{ matrix.arch }})
@@ -196,7 +212,7 @@ jobs:
 
   failures:
     name: Collect the failures
-    needs: [resolve, test, helm]
+    needs: [resolve, unresolved, test, helm]
     if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
     runs-on: sonar-xs
     permissions:
