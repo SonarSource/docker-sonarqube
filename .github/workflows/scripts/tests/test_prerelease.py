@@ -404,6 +404,66 @@ def test_a_download_without_the_token_fails(repox, docker, tmp_path, monkeypatch
                             prerelease.artifactory_headers(), retries=1)
 
 
+def test_a_refused_download_is_not_retried(repox, tmp_path, monkeypatch):
+    publish(repox, DCE_ZIP)
+    monkeypatch.setenv("ARTIFACTORY_ACCESS_TOKEN", "wrong")
+    sleeps = []
+    monkeypatch.setattr(prerelease.time, "sleep", sleeps.append)
+    with pytest.raises(prerelease.PrereleaseError, match="HTTP Error 401"):
+        prerelease.download(f"{prerelease.artifactory_url()}/{DCE_ZIP}", tmp_path / "z.zip", prerelease.artifactory_headers())
+    assert sleeps == []
+
+
+class Answers:
+    """urlopen() giving each answer in turn: an exception to raise, or a body whose read() returns it or raises it."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def __call__(self, request, timeout):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception) and not isinstance(answer, TimeoutError):
+            raise answer
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                if isinstance(answer, TimeoutError):
+                    raise answer
+                return answer
+        return Response()
+
+
+def http_error(code):
+    return prerelease.urllib.error.HTTPError("https://repox.example", code, "error", {}, None)
+
+
+@pytest.mark.parametrize("first", [http_error(429), http_error(503), TimeoutError("timed out"),
+                                   prerelease.urllib.error.URLError("connection refused")],
+                         ids=["429", "503", "read timeout", "network"])
+def test_requests_are_retried_on_errors_that_may_pass(monkeypatch, first):
+    urlopen = Answers(first, b"ok")
+    monkeypatch.setattr(prerelease.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(prerelease.time, "sleep", lambda seconds: None)
+    assert prerelease.http("https://repox.example/api", data=b"q") == b"ok"
+    assert urlopen.calls == 2
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_requests_are_not_retried_on_other_http_errors(monkeypatch, code):
+    urlopen = Answers(http_error(code), b"ok")
+    monkeypatch.setattr(prerelease.urllib.request, "urlopen", urlopen)
+    with pytest.raises(prerelease.PrereleaseError, match=f"POST https://repox.example/api: HTTP {code}"):
+        prerelease.http("https://repox.example/api", data=b"q")
+    assert urlopen.calls == 1
+
+
 def test_a_complete_download_is_kept_and_a_changed_one_replaced(repox, tmp_path):
     publish(repox, DCE_ZIP, b"12345")
     url = f"{prerelease.artifactory_url()}/{DCE_ZIP}"

@@ -25,6 +25,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 GITHUB_API = os.environ.get('GITHUB_API_URL', 'https://api.github.com')
@@ -92,19 +93,24 @@ def artifactory_headers():
     return {'Authorization': f'Bearer {token}'}
 
 
+def retryable(error):
+    """Network errors, timeouts, 5xx and 429 may pass on a retry; other HTTP errors won't."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500 or error.code == 429
+    return True
+
+
 def http(url, data=None, headers=None, retries=3):
-    """The response body of a GET (or a POST when data is given), retried on network errors."""
+    """The response body of a GET (or a POST when data is given), retried on errors that may pass."""
     for attempt in range(1, retries + 1):
         request = urllib.request.Request(url, data=data, headers=headers or {})
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 return response.read()
-        except urllib.error.HTTPError as error:
-            if error.code < 500 or attempt == retries:
-                raise PrereleaseError(f'{request.get_method()} {url}: HTTP {error.code}') from None
-        except urllib.error.URLError as error:
-            if attempt == retries:
-                raise PrereleaseError(f'{request.get_method()} {url}: {error.reason}') from None
+        except (OSError, HTTPException) as error:
+            if not retryable(error) or attempt == retries:
+                reason = f'HTTP {error.code}' if isinstance(error, urllib.error.HTTPError) else getattr(error, 'reason', error)
+                raise PrereleaseError(f'{request.get_method()} {url}: {reason}') from None
         time.sleep(5 * attempt)
     raise AssertionError('unreachable')
 
@@ -221,7 +227,7 @@ def patch_dockerfile(text):
 
 
 def download(url, target, headers, retries=3):
-    """Streams url to target, retried; keeps an existing file of the same size."""
+    """Streams url to target, retried on errors that may pass; keeps an existing file of the same size."""
     for attempt in range(1, retries + 1):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as response:
@@ -235,8 +241,8 @@ def download(url, target, headers, retries=3):
                     raise PrereleaseError(f'{url}: got {partial.stat().st_size} of {size} bytes')
                 partial.replace(target)
                 return target
-        except (urllib.error.URLError, PrereleaseError, OSError) as error:
-            if attempt == retries:
+        except (OSError, HTTPException, PrereleaseError) as error:
+            if not retryable(error) or attempt == retries:
                 raise PrereleaseError(f'GET {url}: {error}') from None
             time.sleep(10 * attempt)
     raise AssertionError('unreachable')
