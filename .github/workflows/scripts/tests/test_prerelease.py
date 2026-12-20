@@ -326,7 +326,7 @@ def docker(tmp_path, monkeypatch):
 echo "$*" >> {log}
 case "$1" in
   run) echo server-id ;;
-  inspect) echo 172.17.0.9 ;;
+  inspect) echo "${{INSPECT_IP-172.17.0.9}}" ;;
   build) ctx="${{@: -1}}"; cp "$ctx/Dockerfile" "{tmp_path}/built-$(basename "$ctx").Dockerfile"; [[ -z "$FAIL_BUILD" ]] ;;
 esac
 """)
@@ -355,6 +355,7 @@ def test_data_center_builds_app_and_search_from_one_download(repox, docker, tmp_
     assert (work / "sonarqube-datacenter-2027.1.0.137309.zip.asc").read_bytes() == b"signature"
     calls = docker.read_text().splitlines()
     assert calls[0].startswith("run --detach --rm --volume ") and calls[0].endswith(f"{prerelease.ZIP_SERVER_IMAGE} httpd -f -p 8000 -h /srv")
+    assert calls[1] == "inspect --format {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}} server-id"
     builds = [c for c in calls if c.startswith("build ")]
     assert len(builds) == 2
     for call in builds:
@@ -373,6 +374,16 @@ def test_the_zip_server_is_removed_when_a_build_fails(repox, docker, tmp_path, m
     with pytest.raises(Exception):
         prerelease.build("datacenter", "2027.1.0.137309", DCE_ZIP, REPO_ROOT, "sq-pre:x", tmp_path / "work")
     assert docker.read_text().splitlines()[-1] == "rm --force server-id"
+
+
+def test_a_zip_server_without_an_ip_address_fails_before_any_build(repox, docker, tmp_path, monkeypatch):
+    monkeypatch.setenv("INSPECT_IP", "")
+    publish(repox, DCE_ZIP)
+    with pytest.raises(prerelease.PrereleaseError, match="could not read the IP address of the zip server server-id"):
+        prerelease.build("datacenter", "2027.1.0.137309", DCE_ZIP, REPO_ROOT, "sq-pre:x", tmp_path / "work")
+    calls = docker.read_text().splitlines()
+    assert not any(c.startswith("build ") for c in calls)
+    assert calls[-1] == "rm --force server-id"
 
 
 def test_a_line_without_the_edition_dockerfile_fails(repox, docker, tmp_path):

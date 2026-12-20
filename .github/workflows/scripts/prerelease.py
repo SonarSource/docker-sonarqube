@@ -260,8 +260,11 @@ def build(edition, version, zip_path, dockerfiles, image, work):
                   ZIP_SERVER_IMAGE, 'httpd', '-f', '-p', '8000', '-h', '/srv'], capture_output=True).stdout.strip()
     images = []
     try:
-        ip = run(['docker', 'inspect', '--format', '{{.NetworkSettings.IPAddress}}', server],
+        # The per-network address: Docker 29 no longer returns the top-level NetworkSettings.IPAddress.
+        ip = run(['docker', 'inspect', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', server],
                  capture_output=True).stdout.strip()
+        if not ip:
+            raise PrereleaseError(f'could not read the IP address of the zip server {server}')
         for suffix, context in contexts.items():
             source = dockerfiles / context
             if not (source / 'Dockerfile').is_file():
