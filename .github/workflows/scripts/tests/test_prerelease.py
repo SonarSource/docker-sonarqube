@@ -26,7 +26,7 @@ def env(monkeypatch):
 
 
 def fake_repox(zips):
-    """post() answering AQL queries from {(build name, branch, folder): version}; records the queries."""
+    """post() answering AQL queries from {(build name, branch, folder): version or versions, newest first}."""
     queries = []
 
     def post(url, data=None, headers=None):
@@ -38,13 +38,12 @@ def fake_repox(zips):
         folder = criteria["path"]["$match"][:-2]
         key = (criteria["artifact.module.build.name"],
                criteria["artifact.module.build.@buildInfo.env.GITHUB_REF_NAME"], folder)
-        version = zips.get(key)
-        if not version:
-            return json.dumps({"results": []}).encode()
+        versions = zips.get(key) or []
+        versions = [versions] if isinstance(versions, str) else versions
         name = folder.rsplit("/", 1)[1]
         repo = "sonarsource-public-builds" if name == "sonar-application" else "sonarsource-private-builds"
-        return json.dumps({"results": [{"repo": repo, "path": f"{folder}/{version}",
-                                        "name": f"{name}-{version}.zip"}]}).encode()
+        return json.dumps({"results": [{"repo": repo, "path": f"{folder}/{version}", "name": f"{name}-{version}.zip"}
+                                       for version in versions]}).encode()
 
     post.queries = queries
     return post
@@ -81,7 +80,7 @@ def test_other_lines_are_refused(line):
         prerelease.sonar_branch(line)
 
 
-def test_the_query_asks_for_the_newest_zip_that_passed_qa_in_the_exact_folder():
+def test_the_query_asks_for_the_newest_zips_that_passed_qa_in_the_exact_folder():
     query = prerelease.aql_query("enterprise", "branch-2026.1")
     criteria = json.loads(query[len("items.find("):query.index(").include")])
     assert criteria == {
@@ -91,7 +90,7 @@ def test_the_query_asks_for_the_newest_zip_that_passed_qa_in_the_exact_folder():
         "name": {"$match": "sonarqube-enterprise-*.zip"},
         "artifact.module.build.promotion.status": "it-passed",
     }
-    assert query.endswith('.sort({"$desc":["created"]}).limit(1)')
+    assert query.endswith(f'.sort({{"$desc":["created"]}}).limit({prerelease.CANDIDATES})')
 
 
 def test_a_given_build_replaces_the_qa_filter():
@@ -100,6 +99,7 @@ def test_a_given_build_replaces_the_qa_filter():
     assert criteria["name"] == {"$match": "sonar-application-*.137309.zip"}
     assert criteria["artifact.module.build.name"] == "sonar-enterprise-sqcb"
     assert "artifact.module.build.promotion.status" not in criteria
+    assert query.endswith(".limit(1)")
 
 
 @pytest.mark.parametrize("url", ["https://repox.example", "https://repox.example/", "https://repox.example/artifactory",
@@ -112,13 +112,13 @@ def test_the_artifactory_url_works_with_or_without_its_suffix(monkeypatch, url):
 def test_a_missing_artifactory_url_stops_before_any_request(monkeypatch):
     monkeypatch.delenv("ARTIFACTORY_URL")
     with pytest.raises(prerelease.PrereleaseError, match="ARTIFACTORY_URL is not set"):
-        prerelease.find_zip("developer", "master", post=lambda *a, **k: pytest.fail("no request expected"))
+        prerelease.find_zips("developer", "master", post=lambda *a, **k: pytest.fail("no request expected"))
 
 
 def test_a_missing_token_stops_before_any_request(monkeypatch):
     monkeypatch.delenv("ARTIFACTORY_ACCESS_TOKEN")
     with pytest.raises(prerelease.PrereleaseError, match="ARTIFACTORY_ACCESS_TOKEN"):
-        prerelease.find_zip("developer", "master", post=lambda *a, **k: pytest.fail("no request expected"))
+        prerelease.find_zips("developer", "master", post=lambda *a, **k: pytest.fail("no request expected"))
 
 
 # --- resolve -------------------------------------------------------------------------------------
@@ -164,11 +164,30 @@ def test_a_missing_commercial_edition_fails():
         prerelease.resolve(["release/2025.4"], post=fake_repox(zips), get=fake_github)
 
 
-def test_editions_from_different_builds_fail():
+def test_editions_without_a_shared_build_fail():
     zips = zips_for("master", "137309")
     zips[("sonar-enterprise-sqs", "master", "com/sonarsource/sonarqube/sonarqube-datacenter")] = "2027.1.0.137308"
-    with pytest.raises(prerelease.PrereleaseError, match="different builds"):
+    with pytest.raises(prerelease.PrereleaseError,
+                       match=r"master: no build that passed QA has every edition \(newest: developer 137309, enterprise 137309, datacenter 137308, community 137309\)"):
         prerelease.resolve(["master"], post=fake_repox(zips), get=fake_github)
+
+
+def test_a_community_build_promoted_later_uses_the_newest_build_every_edition_has():
+    zips = {key: [version, version.rsplit(".", 1)[0] + ".137308"] for key, version in zips_for("master", "137309").items()}
+    zips[("sonar-enterprise-sqcb", "master", "org/sonarsource/sonarqube/sonar-application")] = ["27.1.0.137308", "27.1.0.137307"]
+    bom = prerelease.resolve(["master"], post=fake_repox(zips), get=fake_github)
+    assert {e: b["version"] for e, b in bom["lines"][0]["builds"].items()} == {
+        "developer": "2027.1.0.137308", "enterprise": "2027.1.0.137308", "datacenter": "2027.1.0.137308",
+        "community": "27.1.0.137308"}
+
+
+def test_a_promotion_between_two_queries_does_not_split_the_editions():
+    zips = zips_for("master", "137309")
+    for key in [k for k in zips if k[2].endswith(("sonarqube-enterprise", "sonarqube-datacenter"))]:
+        zips[key] = ["2027.1.0.137310", zips[key]]
+    zips[("sonar-enterprise-sqcb", "master", "org/sonarsource/sonarqube/sonar-application")] = ["27.1.0.137310", "27.1.0.137309"]
+    bom = prerelease.resolve(["master"], post=fake_repox(zips), get=fake_github)
+    assert {b["version"].rsplit(".", 1)[1] for b in bom["lines"][0]["builds"].values()} == {"137309"}
 
 
 def test_a_given_build_is_looked_up_on_its_line_only():

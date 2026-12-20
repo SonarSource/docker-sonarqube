@@ -115,8 +115,13 @@ def http(url, data=None, headers=None, retries=3):
     raise AssertionError('unreachable')
 
 
+# Builds compared per edition: Community Build is a separate build, promoted on its own, so its
+# newest build that passed QA can differ from the commercial editions' newest.
+CANDIDATES = 20
+
+
 def aql_query(edition, branch, build=None):
-    """The newest zip of an edition on a branch: the one that passed QA, or the given build."""
+    """The newest zips of an edition on a branch: those that passed QA, or the given build's."""
     spec = EDITIONS[edition]
     name = spec['artifact'].rsplit('/', 1)[1]
     criteria = {
@@ -129,17 +134,35 @@ def aql_query(edition, branch, build=None):
     if not build:
         criteria['artifact.module.build.promotion.status'] = 'it-passed'
     return (f'items.find({json.dumps(criteria)})'
-            '.include("repo","path","name","created").sort({"$desc":["created"]}).limit(1)')
+            f'.include("repo","path","name","created").sort({{"$desc":["created"]}}).limit({1 if build else CANDIDATES})')
 
 
-def find_zip(edition, branch, build=None, post=None):
+def find_zips(edition, branch, build=None, post=None):
     body = (post or http)(f'{artifactory_url()}/api/search/aql', data=aql_query(edition, branch, build).encode(),
                 headers={'Content-Type': 'text/plain', **artifactory_headers()})
-    results = json.loads(body).get('results') or []
-    if not results:
-        return None
-    item = results[0]
-    return {'version': item['path'].rsplit('/', 1)[1], 'path': f"{item['repo']}/{item['path']}/{item['name']}"}
+    return [{'version': item['path'].rsplit('/', 1)[1], 'path': f"{item['repo']}/{item['path']}/{item['name']}"}
+            for item in json.loads(body).get('results') or []]
+
+
+def build_number(found):
+    return found['version'].rsplit('.', 1)[1]
+
+
+def pick_builds(branch, editions, build=None, post=None):
+    """Each edition's zip of the newest build that every edition has: that passed QA, or the given one."""
+    by_number = {}
+    for edition in editions:
+        found = find_zips(edition, branch, build, post)
+        if not found:
+            raise PrereleaseError(f'no {edition} zip on {branch}' + (f' for build {build}' if build else ' that passed QA'))
+        # Oldest first, so the newest upload of a build number wins.
+        by_number[edition] = {build_number(zip_): zip_ for zip_ in reversed(found)}
+    shared = set.intersection(*(set(numbers) for numbers in by_number.values()))
+    if not shared:
+        newest = ', '.join(f'{edition} {max(numbers, key=int)}' for edition, numbers in by_number.items())
+        raise PrereleaseError(f'{branch}: no build that passed QA has every edition (newest: {newest})')
+    number = max(shared, key=int)
+    return {edition: numbers[number] for edition, numbers in by_number.items()}
 
 
 def commit_sha(repository, ref, get=None):
@@ -158,17 +181,8 @@ def resolve(lines, build=None, tooling_sha=None, post=None, get=None):
     bom = {'schema': 1, 'tooling_sha': tooling_sha, 'lines': []}
     for line in lines:
         branch = sonar_branch(line)
-        builds = {}
-        for edition in EDITIONS:
-            if edition in MASTER_ONLY_EDITIONS and branch != 'master':
-                continue
-            found = find_zip(edition, branch, build, post)
-            if not found:
-                raise PrereleaseError(f'no {edition} zip on {branch}' + (f' for build {build}' if build else ' that passed QA'))
-            builds[edition] = found
-        numbers = {b['version'].rsplit('.', 1)[1] for b in builds.values()}
-        if len(numbers) != 1:
-            raise PrereleaseError(f'{branch}: the editions come from different builds: {sorted(numbers)}')
+        editions = [e for e in EDITIONS if e not in MASTER_ONLY_EDITIONS or branch == 'master']
+        builds = pick_builds(branch, editions, build, post)
         bom['lines'].append({
             'line': line,
             'sonar_branch': branch,
