@@ -174,6 +174,19 @@ def test_a_line_without_a_build_does_not_stop_the_other_lines():
     assert bom["unresolved"] == [{"line": "release/2025.4", "error": "no developer zip on branch-2025.4 that passed QA"}]
 
 
+@pytest.mark.parametrize("failure,message", [
+    (prerelease.PrereleaseError("POST https://repox.example/artifactory/api/search/aql: HTTP 401"), "HTTP 401"),
+    (None, "ARTIFACTORY_ACCESS_TOKEN is not set"),
+], ids=["refused", "no token"])
+def test_an_error_other_than_a_missing_build_stops_the_run(monkeypatch, failure, message):
+    def post(url, data=None, headers=None):
+        raise failure
+    if failure is None:
+        monkeypatch.delenv("ARTIFACTORY_ACCESS_TOKEN")
+    with pytest.raises(prerelease.PrereleaseError, match=message):
+        prerelease.resolve(["master", "release/2026.1"], post=post, get=fake_github)
+
+
 def test_an_unsupported_line_still_stops_the_run():
     with pytest.raises(prerelease.PrereleaseError, match="'main' is not a supported line"):
         prerelease.resolve(["master", "main"], post=lambda *a, **k: pytest.fail("no request expected"), get=fake_github)

@@ -73,6 +73,10 @@ class PrereleaseError(Exception):
     pass
 
 
+class NoBuildError(PrereleaseError):
+    """The line has no build to test; other lines can still be tested."""
+
+
 def sonar_branch(line):
     match = LINE.match(line)
     if not match:
@@ -155,13 +159,13 @@ def pick_builds(branch, editions, build=None, post=None):
     for edition in editions:
         found = find_zips(edition, branch, build, post)
         if not found:
-            raise PrereleaseError(f'no {edition} zip on {branch}' + (f' for build {build}' if build else ' that passed QA'))
+            raise NoBuildError(f'no {edition} zip on {branch}' + (f' for build {build}' if build else ' that passed QA'))
         # Oldest first, so the newest upload of a build number wins.
         by_number[edition] = {build_number(zip_): zip_ for zip_ in reversed(found)}
     shared = set.intersection(*(set(numbers) for numbers in by_number.values()))
     if not shared:
         newest = ', '.join(f'{edition} {max(numbers, key=int)}' for edition, numbers in by_number.items())
-        raise PrereleaseError(f'{branch}: no build that passed QA has every edition (newest: {newest})')
+        raise NoBuildError(f'{branch}: no build that passed QA has every edition (newest: {newest})')
     number = max(shared, key=int)
     return {edition: numbers[number] for edition, numbers in by_number.items()}
 
@@ -176,7 +180,8 @@ def commit_sha(repository, ref, get=None):
 def resolve(lines, build=None, tooling_sha=None, post=None, get=None):
     """The bill of materials: for each line, its zips and the commits of its Dockerfiles and chart.
 
-    A line that can't be resolved goes to `unresolved` with its error; the other lines are still tested.
+    A line without a build goes to `unresolved` with the reason, and the other lines are still tested;
+    any other error (settings, access, an unreachable server) stops the run.
     """
     if build and len(lines) != 1:
         raise PrereleaseError('--build applies to one line only')
@@ -195,7 +200,7 @@ def resolve(lines, build=None, tooling_sha=None, post=None, get=None):
                 'chart_sha': commit_sha(CHART_REPOSITORY, line, get),
                 'builds': builds,
             })
-        except PrereleaseError as error:
+        except NoBuildError as error:
             bom['unresolved'].append({'line': line, 'error': str(error)})
     return bom
 
