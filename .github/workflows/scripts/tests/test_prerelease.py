@@ -531,6 +531,16 @@ def test_an_http_error_names_artifactory_s_message(monkeypatch):
         prerelease.http("https://repox.example/api", data=b"q")
 
 
+def test_an_http_error_with_a_truncated_body_names_its_status(monkeypatch):
+    class Truncated(io.BytesIO):
+        def read(self, *args):
+            raise prerelease.HTTPException("IncompleteRead(3 bytes read)")
+    error = prerelease.urllib.error.HTTPError("https://repox.example", 502, "error", {}, Truncated())
+    monkeypatch.setattr(prerelease.urllib.request, "urlopen", Answers(error))
+    with pytest.raises(prerelease.PrereleaseError, match="POST https://repox.example/api: HTTP 502$"):
+        prerelease.http("https://repox.example/api", data=b"q", retries=1)
+
+
 def test_a_complete_download_is_kept_and_a_changed_one_replaced(repox, tmp_path):
     publish(repox, DCE_ZIP, b"12345")
     url = f"{prerelease.artifactory_url()}/{DCE_ZIP}"

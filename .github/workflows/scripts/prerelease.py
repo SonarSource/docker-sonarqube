@@ -112,7 +112,7 @@ def failure(error):
         return getattr(error, 'reason', error)
     try:
         message = json.loads(error.read())['errors'][0]['message']
-    except (AttributeError, LookupError, OSError, TypeError, ValueError):
+    except (AttributeError, HTTPException, LookupError, OSError, TypeError, ValueError):
         message = ''
     return f'HTTP {error.code}: {message}' if message else f'HTTP {error.code}'
 
