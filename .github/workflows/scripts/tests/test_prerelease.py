@@ -458,9 +458,17 @@ def test_a_line_without_the_edition_dockerfile_fails(repox, docker, tmp_path):
 def test_a_download_without_the_token_fails(repox, docker, tmp_path, monkeypatch):
     publish(repox, DCE_ZIP)
     monkeypatch.setenv("ARTIFACTORY_ACCESS_TOKEN", "wrong")
-    with pytest.raises(prerelease.PrereleaseError, match="HTTP Error 401"):
+    with pytest.raises(prerelease.PrereleaseError, match=r"^GET \S+: HTTP 401$"):
         prerelease.download(f"{prerelease.artifactory_url()}/{DCE_ZIP}", tmp_path / "z.zip",
                             prerelease.artifactory_headers(), retries=1)
+
+
+def test_a_refused_download_names_artifactory_s_message(monkeypatch, tmp_path):
+    body = io.BytesIO(b'{"errors": [{"status": 403, "message": "Forbidden by policy"}]}')
+    error = prerelease.urllib.error.HTTPError("https://repox.example", 403, "error", {}, body)
+    monkeypatch.setattr(prerelease.urllib.request, "urlopen", Answers(error))
+    with pytest.raises(prerelease.PrereleaseError, match="^GET https://repox.example/z.zip: HTTP 403: Forbidden by policy$"):
+        prerelease.download("https://repox.example/z.zip", tmp_path / "z.zip", {})
 
 
 def test_a_refused_download_is_not_retried(repox, tmp_path, monkeypatch):
@@ -468,7 +476,7 @@ def test_a_refused_download_is_not_retried(repox, tmp_path, monkeypatch):
     monkeypatch.setenv("ARTIFACTORY_ACCESS_TOKEN", "wrong")
     sleeps = []
     monkeypatch.setattr(prerelease.time, "sleep", sleeps.append)
-    with pytest.raises(prerelease.PrereleaseError, match="HTTP Error 401"):
+    with pytest.raises(prerelease.PrereleaseError, match="HTTP 401$"):
         prerelease.download(f"{prerelease.artifactory_url()}/{DCE_ZIP}", tmp_path / "z.zip", prerelease.artifactory_headers())
     assert sleeps == []
 
@@ -590,6 +598,15 @@ def test_a_line_without_a_build_is_an_annotation_and_an_output(tmp_path, monkeyp
 def test_errors_are_reported_as_github_annotations(capsys):
     assert prerelease.main(["resolve", "--lines", "main", "--output", "/dev/null"]) == 1
     assert "::error::'main' is not a supported line" in capsys.readouterr().out
+
+
+def test_a_multi_line_error_is_one_annotation(monkeypatch, capsys):
+    def refused(url, data=None, headers=None):
+        raise prerelease.PrereleaseError("POST https://repox.example/api: HTTP 400: Failed to parse query\nat 100%")
+    monkeypatch.setattr(prerelease, "http", refused)
+    assert prerelease.main(["resolve", "--lines", "master", "--output", "/dev/null"]) == 1
+    [annotation] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::error::")]
+    assert annotation == "::error::POST https://repox.example/api: HTTP 400: Failed to parse query%0Aat 100%25"
 
 
 def test_a_failed_docker_command_is_reported_with_its_error(repox, docker, tmp_path, monkeypatch, capsys):

@@ -117,6 +117,11 @@ def failure(error):
     return f'HTTP {error.code}: {message}' if message else f'HTTP {error.code}'
 
 
+def annotation(message):
+    """A GitHub error annotation, with %, CR and LF escaped so a multi-line message shows whole."""
+    return '::error::' + str(message).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
 def http(url, data=None, headers=None, retries=3):
     """The response body of a GET (or a POST when data is given), retried on errors that may pass."""
     for attempt in range(1, retries + 1):
@@ -284,7 +289,8 @@ def download(url, target, headers, retries=3):
                 return target
         except (OSError, HTTPException, PrereleaseError) as error:
             if not retryable(error) or attempt == retries:
-                raise PrereleaseError(f'GET {url}: {error}') from None
+                detail = failure(error) if isinstance(error, urllib.error.HTTPError) else error
+                raise PrereleaseError(f'GET {url}: {detail}') from None
             time.sleep(10 * attempt)
     raise AssertionError('unreachable')
 
@@ -380,7 +386,7 @@ def main(argv=None):
             for entry in bom['lines']:
                 print(f"{entry['line']}: " + ', '.join(f"{e} {b['version']}" for e, b in entry['builds'].items()))
             for entry in bom['unresolved']:
-                print(f"::error::{entry['line']}: {entry['error']}")
+                print(annotation(f"{entry['line']}: {entry['error']}"))
             write_outputs({'bom': json.dumps(bom, separators=(',', ':')),
                            'unresolved': ','.join(entry['line'] for entry in bom['unresolved'])})
         elif args.command == 'matrix':
@@ -397,14 +403,14 @@ def main(argv=None):
             images = build(args.edition, args.version, args.zip, args.dockerfiles, args.image, args.work)
             write_outputs({'images': ' '.join(images)})
     except PrereleaseError as error:
-        print(f'::error::{error}')
+        print(annotation(error))
         return 1
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or '').strip()
         if detail:
             print(detail)
         message = f"{' '.join(error.cmd)} exited with {error.returncode}" + (f': {detail}' if detail else '')
-        print('::error::' + message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+        print(annotation(message))
         return 1
     return 0
 
