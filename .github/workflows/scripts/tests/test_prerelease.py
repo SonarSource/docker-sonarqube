@@ -1,6 +1,7 @@
 """Resolves the release candidates of each line, plans the jobs and builds the images with a stand-in docker."""
 import http.server
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -19,7 +20,7 @@ SHA = {"SonarSource/docker-sonarqube": "d" * 40, "SonarSource/helm-chart-sonarqu
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setenv("ARTIFACTORY_URL", "https://repox.example")
+    monkeypatch.setenv("ARTIFACTORY_URL", "https://repox.example/artifactory")
     monkeypatch.setenv("ARTIFACTORY_ACCESS_TOKEN", "secret-token")
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -102,11 +103,12 @@ def test_a_given_build_replaces_the_qa_filter():
     assert query.endswith(".limit(1)")
 
 
-@pytest.mark.parametrize("url", ["https://repox.example", "https://repox.example/", "https://repox.example/artifactory",
-                                 "https://repox.example/artifactory/"])
-def test_the_artifactory_url_works_with_or_without_its_suffix(monkeypatch, url):
+@pytest.mark.parametrize("url,expected", [("https://repox.example/artifactory", "https://repox.example/artifactory"),
+                                          ("https://repox.example/artifactory/", "https://repox.example/artifactory"),
+                                          ("https://repox.example/repox", "https://repox.example/repox")])
+def test_the_artifactory_url_is_used_as_vault_gives_it(monkeypatch, url, expected):
     monkeypatch.setenv("ARTIFACTORY_URL", url)
-    assert prerelease.artifactory_url() == "https://repox.example/artifactory"
+    assert prerelease.artifactory_url() == expected
 
 
 def test_a_missing_artifactory_url_stops_before_any_request(monkeypatch):
@@ -367,7 +369,7 @@ def repox(tmp_path, monkeypatch):
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("ARTIFACTORY_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("ARTIFACTORY_URL", f"http://127.0.0.1:{server.server_port}/artifactory")
     yield root
     server.shutdown()
 
@@ -519,6 +521,14 @@ def test_requests_are_not_retried_on_other_http_errors(monkeypatch, code):
     with pytest.raises(prerelease.PrereleaseError, match=f"POST https://repox.example/api: HTTP {code}"):
         prerelease.http("https://repox.example/api", data=b"q")
     assert urlopen.calls == 1
+
+
+def test_an_http_error_names_artifactory_s_message(monkeypatch):
+    body = io.BytesIO(b'{"errors": [{"status": 404, "message": "Not Found"}]}')
+    error = prerelease.urllib.error.HTTPError("https://repox.example", 404, "error", {}, body)
+    monkeypatch.setattr(prerelease.urllib.request, "urlopen", Answers(error))
+    with pytest.raises(prerelease.PrereleaseError, match="POST https://repox.example/api: HTTP 404: Not Found$"):
+        prerelease.http("https://repox.example/api", data=b"q")
 
 
 def test_a_complete_download_is_kept_and_a_changed_one_replaced(repox, tmp_path):

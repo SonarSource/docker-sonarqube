@@ -85,10 +85,11 @@ def sonar_branch(line):
 
 
 def artifactory_url():
+    """The Artifactory URL as Vault gives it, like the other workflows that read it."""
     url = os.environ.get('ARTIFACTORY_URL', '').rstrip('/')
     if not url:
         raise PrereleaseError('ARTIFACTORY_URL is not set')
-    return url if url.endswith('/artifactory') else f'{url}/artifactory'
+    return url
 
 
 def artifactory_headers():
@@ -105,6 +106,17 @@ def retryable(error):
     return True
 
 
+def failure(error):
+    """The HTTP status and Artifactory's own message when it gives one, or the network error."""
+    if not isinstance(error, urllib.error.HTTPError):
+        return getattr(error, 'reason', error)
+    try:
+        message = json.loads(error.read())['errors'][0]['message']
+    except (AttributeError, LookupError, OSError, TypeError, ValueError):
+        message = ''
+    return f'HTTP {error.code}: {message}' if message else f'HTTP {error.code}'
+
+
 def http(url, data=None, headers=None, retries=3):
     """The response body of a GET (or a POST when data is given), retried on errors that may pass."""
     for attempt in range(1, retries + 1):
@@ -114,8 +126,7 @@ def http(url, data=None, headers=None, retries=3):
                 return response.read()
         except (OSError, HTTPException) as error:
             if not retryable(error) or attempt == retries:
-                reason = f'HTTP {error.code}' if isinstance(error, urllib.error.HTTPError) else getattr(error, 'reason', error)
-                raise PrereleaseError(f'{request.get_method()} {url}: {reason}') from None
+                raise PrereleaseError(f'{request.get_method()} {url}: {failure(error)}') from None
         time.sleep(5 * attempt)
     raise AssertionError('unreachable')
 
