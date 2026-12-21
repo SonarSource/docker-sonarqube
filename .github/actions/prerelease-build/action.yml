@@ -1,0 +1,45 @@
+name: 'Build pre-release images'
+description: "Build an edition's images from a line's Dockerfiles and a build from Artifactory, on this runner"
+inputs:
+  edition:
+    description: 'developer, enterprise, datacenter or community'
+    required: true
+  version:
+    description: 'Full version of the build, e.g. 2027.1.0.137309'
+    required: true
+  zip:
+    description: 'repository/path/name.zip of the build in Artifactory'
+    required: true
+  dockerfiles:
+    description: "Path of a checkout of the line's docker-sonarqube commit"
+    required: true
+  image:
+    description: 'name:tag of the image; Data Center gets -app and -search appended'
+    required: true
+  artifactory-url:
+    description: 'Artifactory base URL'
+    required: true
+  artifactory-token:
+    description: 'Artifactory token allowed to download the build'
+    required: true
+outputs:
+  images:
+    description: 'The images built, space-separated'
+    value: ${{ steps.build.outputs.images }}
+runs:
+  using: 'composite'
+  steps:
+    - id: build
+      shell: bash
+      env:
+        EDITION: ${{ inputs.edition }}
+        VERSION: ${{ inputs.version }}
+        ZIP: ${{ inputs.zip }}
+        DOCKERFILES: ${{ inputs.dockerfiles }}
+        IMAGE: ${{ inputs.image }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory-url }}
+        ARTIFACTORY_ACCESS_TOKEN: ${{ inputs.artifactory-token }}
+      run: |
+        python3 "${GITHUB_ACTION_PATH}/../../workflows/scripts/prerelease.py" build \
+          --edition "${EDITION}" --version "${VERSION}" --zip "${ZIP}" --dockerfiles "${DOCKERFILES}" \
+          --image "${IMAGE}" --work "${RUNNER_TEMP}/prerelease-${EDITION}"
