@@ -232,7 +232,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
-            --jq '.jobs[] | {name, conclusion}' -c > "${RUNNER_TEMP}/jobs.jsonl"
+            --jq '.jobs[] | {name, conclusion}' > "${RUNNER_TEMP}/jobs.jsonl"
           python3 .github/workflows/scripts/prerelease.py failures --jobs "${RUNNER_TEMP}/jobs.jsonl" --run-url "${RUN_URL}"
 
   notify-slack-on-failure:
