@@ -66,7 +66,8 @@ CHART_EDITIONS = {'sonarqube': ['community', 'developer', 'enterprise'], 'sonarq
 
 LINE = re.compile(r'^(master|release/(\d{4}\.\d+))$')
 BUILD_NUMBER = re.compile(r'^\d+$')
-ZIP_URL_CURL = re.compile(r'^(?P<head>.*\bcurl )--proto "=https" (?P<tail>.*\$\{SONARQUBE_ZIP_URL\}.*)$', re.MULTILINE)
+ZIP_URL_CURL = re.compile(r'^.*\bcurl .*\$\{SONARQUBE_ZIP_URL\}.*$', re.MULTILINE)
+HTTPS_ONLY = re.compile(r'(?<=\bcurl )--proto "=https" ')
 
 
 class PrereleaseError(Exception):
@@ -263,12 +264,14 @@ def patch_dockerfile(text):
     """Let the Dockerfile download the zip over plain HTTP, from the local server.
 
     Only the curl calls that fetch ${SONARQUBE_ZIP_URL} (the zip and its .asc) lose
-    `--proto "=https"`. Fails when none matches, so a reworded Dockerfile can't skip the zip.
+    `--proto "=https"`; a call without it (release/2025.4) already allows HTTP and is kept.
+    Fails unless both calls are there, so a reworded Dockerfile can't skip the zip.
     """
-    patched, count = ZIP_URL_CURL.subn(r'\g<head>\g<tail>', text)
+    count = len(ZIP_URL_CURL.findall(text))
+    patched = ZIP_URL_CURL.sub(lambda match: HTTPS_ONLY.sub('', match.group(0)), text)
     left = [line for line in patched.splitlines() if 'SONARQUBE_ZIP_URL}' in line and '--proto' in line]
     if count < 2 or left:
-        raise PrereleaseError(f'the Dockerfile no longer downloads the zip and its .asc as expected ({count} curl calls patched)')
+        raise PrereleaseError(f'the Dockerfile no longer downloads the zip and its .asc as expected ({count} curl calls found)')
     return patched
 
 

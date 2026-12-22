@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import threading
 from pathlib import Path
 
@@ -345,6 +346,35 @@ def test_a_dockerfile_that_downloads_the_zip_differently_is_refused(text):
         prerelease.patch_dockerfile(text)
 
 
+# The release/2025.4 Dockerfiles: the zip and its .asc are downloaded without --proto, so plain HTTP already works.
+DOWNLOAD_WITHOUT_PROTO = (
+    "    cd /opt; \\\n"
+    '    curl --fail --location --output sonarqube.zip --silent --show-error "${SONARQUBE_ZIP_URL}"; \\\n'
+    '    curl --fail --location --output sonarqube.zip.asc --silent --show-error "${SONARQUBE_ZIP_URL}.asc"; \\\n'
+    "    gpg --batch --verify sonarqube.zip.asc sonarqube.zip; \\\n"
+)
+
+
+def test_a_dockerfile_whose_zip_downloads_have_no_protocol_restriction_is_kept_as_it_is():
+    assert prerelease.patch_dockerfile(DOWNLOAD_WITHOUT_PROTO) == DOWNLOAD_WITHOUT_PROTO
+
+
+def test_only_the_zip_downloads_that_restrict_the_protocol_are_patched():
+    mixed = DOWNLOAD_WITHOUT_PROTO.replace('curl --fail --location --output sonarqube.zip --silent',
+                                           'curl --proto "=https" --fail --location --output sonarqube.zip --silent')
+    assert mixed != DOWNLOAD_WITHOUT_PROTO
+    assert prerelease.patch_dockerfile(mixed) == DOWNLOAD_WITHOUT_PROTO
+
+
+@pytest.mark.parametrize("text", [
+    'RUN curl --fail --location -o sonarqube.zip "${SONARQUBE_ZIP_URL}"\n',
+    'RUN curl --fail -o sonarqube.zip.asc "${SONARQUBE_ZIP_URL}.asc"\n',
+])
+def test_a_dockerfile_without_both_zip_downloads_is_refused_with_or_without_the_protocol_restriction(text):
+    with pytest.raises(prerelease.PrereleaseError, match="no longer downloads the zip"):
+        prerelease.patch_dockerfile(text)
+
+
 # --- build, with a stand-in Artifactory and docker ----------------------------------------------
 
 @pytest.fixture
@@ -634,6 +664,68 @@ def test_the_failure_message_names_the_failed_jobs(tmp_path, monkeypatch):
     assert message == ("Pre-release tests failed:\n"
                        "• Test master developer 2027.1.0.137309 (arm64)\n"
                        "• Test release/2026.1 datacenter 2026.1.10.136923 (amd64)\n"
+                       "https://github.com/o/r/actions/runs/1")
+
+
+def step_script(workflow, step_name):
+    """The `run:` block of the named step, as the runner gets it."""
+    lines = (REPO_ROOT / ".github/workflows" / workflow).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"name: {step_name}")
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+    indent = len(lines[run]) - len(lines[run].lstrip()) + 2
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:])
+    return "\n".join(body).strip() + "\n"
+
+
+# Stands in for `gh api`: accepts only the flags gh api has, as gh does, and prints the jobs
+# the way `--jq '.jobs[] | {...}'` does, one compact JSON object per line.
+FAKE_GH = """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+assert args[0] == "api", args
+args = args[1:]
+known_with_value = {"--jq", "-q", "--method", "-X", "--header", "-H", "--field", "-F", "--raw-field", "-f"}
+known = {"--paginate", "--silent", "--slurp", "--include", "-i", "--verbose"}
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg in known_with_value:
+        i += 2
+        continue
+    if arg.startswith("-") and arg not in known:
+        sys.stderr.write(f"unknown shorthand flag: '{arg.lstrip('-')}' in {arg}\\n")
+        sys.exit(1)
+    i += 1
+sys.stdout.write(open(sys.argv[0] + ".jobs").read())
+"""
+
+
+def test_the_collect_step_of_the_workflow_lists_the_failed_jobs(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    (bin_dir / "gh.jobs").write_text("\n".join(json.dumps(j, separators=(",", ":")) for j in [
+        {"name": "Resolve the release candidates", "conclusion": "success"},
+        {"name": "Test release/2025.4 developer 2025.4.13.137581 (amd64)", "conclusion": "failure"},
+        {"name": "Test master developer 2027.1.0.137601 (amd64)", "conclusion": "success"},
+    ]) + "\n")
+    output = tmp_path / "github_output"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
+           "GH_TOKEN": "x", "RUN_URL": "https://github.com/o/r/actions/runs/1"}
+    script = tmp_path / "step.sh"
+    script.write_text(step_script("prerelease.yml", "Name the failed jobs"))
+    result = subprocess.run(["bash", "-e", str(script)], cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    message = json.loads(output.read_text().split("=", 1)[1])
+    assert message == ("Pre-release tests failed:\n"
+                       "• Test release/2025.4 developer 2025.4.13.137581 (amd64)\n"
                        "https://github.com/o/r/actions/runs/1")
 
 
