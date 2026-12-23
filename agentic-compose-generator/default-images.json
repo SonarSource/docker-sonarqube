@@ -2,7 +2,7 @@
   "agent-orchestrator": {
     "registry": "sonarsource",
     "name": "sonarqube-agent-orchestrator",
-    "tag": "2026.6.0"
+    "tag": "2026.6.1"
   },
   "hunter-agent": {
     "registry": "sonarsource",
