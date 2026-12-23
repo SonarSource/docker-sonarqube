@@ -30,11 +30,16 @@ jobs:
   # dependencies. lint.sh also needs Docker Compose, but pulls no image.
   test:
     name: Unit tests and lint (Python ${{ matrix.python-version }})
-    runs-on: github-ubuntu-latest-s
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.9', '3.13']
+        include:
+          # Ubuntu 26.04 (github-ubuntu-latest-s) has no Python 3.9 build; 24.04 still has one.
+          - python-version: '3.9'
+            runner: github-ubuntu-24.04-arm-s
+          - python-version: '3.13'
+            runner: github-ubuntu-latest-s
     env:
       # Comma-separated strings that must never reach a generated bundle. Kept in a secret so the
       # list itself isn't published; unset (e.g. on forks), only the placeholder scan runs.
