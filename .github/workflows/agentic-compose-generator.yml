@@ -37,7 +37,7 @@ jobs:
         include:
           # Ubuntu 26.04 (github-ubuntu-latest-s) has no Python 3.9 build; 24.04 still has one.
           - python-version: '3.9'
-            runner: ubuntu-24.04
+            runner: github-ubuntu-24.04-s
           - python-version: '3.13'
             runner: github-ubuntu-latest-s
     env:
