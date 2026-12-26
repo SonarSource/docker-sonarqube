@@ -4,6 +4,8 @@ Stdlib only, like the generator. Run from agentic-compose-generator/ with:
   python3 -m unittest discover -s tests -v
 """
 
+from __future__ import annotations
+
 import contextlib
 import importlib.util
 import io
@@ -802,6 +804,67 @@ class SandboxRuntimeTest(unittest.TestCase):
         self.assertIn("including when", database)
         self.assertIn("`--tls` is `off`", database)
         self.assertIn("`--tls` changes the connection between SonarQube and the containers.", database)
+
+
+@unittest.skipIf(os.name == "nt", "needs POSIX sh")
+class TlsProxyEntrypointTest(unittest.TestCase):
+    def _run_entrypoint(self, server_name: str | None) -> str:
+        entrypoint = SCRIPT_PATH.parent / "tls-proxy" / "entrypoint.sh"
+        template = SCRIPT_PATH.parent / "tls-proxy" / "nginx.conf.template"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cert_dir = root / "tls"
+            cert_dir.mkdir()
+            nginx_conf = root / "nginx.conf"
+            stub = root / "docker-entrypoint.sh"
+            stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub.chmod(0o755)
+            script = root / "entrypoint.sh"
+            patched = (
+                entrypoint.read_text(encoding="utf-8")
+                .replace("TARGET=/etc/nginx/nginx.conf", f"TARGET={nginx_conf}")
+                .replace("CERT_DIR=/tls", f"CERT_DIR={cert_dir}")
+                .replace("TEMPLATE=/etc/nginx/nginx.conf.template", f"TEMPLATE={template}")
+                .replace("exec /docker-entrypoint.sh", f"exec {stub}")
+            )
+            script.write_text(patched, encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TLS_")}
+            if server_name is not None:
+                env["TLS_SERVER_NAME"] = server_name
+            proc = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            text = gen.openssl(str(cert_dir), "x509", "-in", "tls.crt", "-noout", "-text")
+            for line in text.splitlines():
+                if "DNS:" in line or "IP Address:" in line:
+                    return line.strip()
+            raise AssertionError(f"no SAN line found in certificate:\n{text}")
+
+    def test_ipv4_server_name_uses_ip_san(self):
+        san = self._run_entrypoint("192.168.1.10")
+        entries = [part.strip() for part in san.split(",")]
+        self.assertIn("IP Address:192.168.1.10", entries)
+        self.assertNotIn("DNS:192.168.1.10", entries)
+        self.assertIn("DNS:localhost", entries)
+        self.assertIn("IP Address:127.0.0.1", entries)
+
+    def test_loopback_ipv4_server_name_is_not_added_as_dns_or_duplicated(self):
+        san = self._run_entrypoint("127.0.0.1")
+        entries = [part.strip() for part in san.split(",")]
+        self.assertNotIn("DNS:127.0.0.1", entries)
+        self.assertEqual(entries.count("IP Address:127.0.0.1"), 1)
+        self.assertIn("DNS:localhost", entries)
+
+    def test_hostname_and_default_server_name_keep_dns_san(self):
+        san = self._run_entrypoint("sonarqube.example.com")
+        entries = [part.strip() for part in san.split(",")]
+        self.assertIn("DNS:sonarqube.example.com", entries)
+        self.assertIn("DNS:localhost", entries)
+        self.assertIn("IP Address:127.0.0.1", entries)
+
+        default_san = self._run_entrypoint(None)
+        default_entries = [part.strip() for part in default_san.split(",")]
+        self.assertEqual(default_entries.count("DNS:localhost"), 1)
+        self.assertEqual(default_entries.count("IP Address:127.0.0.1"), 1)
 
 
 if __name__ == "__main__":

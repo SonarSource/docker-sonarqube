@@ -76,6 +76,25 @@ if [ -f "$KEY" ] && [ ! -f "$CERT" ]; then
   exit 1
 fi
 
+is_ipv4() {
+  case "$1" in
+    .*|*.) return 1 ;;
+  esac
+  old_ifs="$IFS"
+  IFS=.
+  # shellcheck disable=SC2086
+  set -- $1
+  IFS="$old_ifs"
+  [ "$#" -eq 4 ] || return 1
+  for octet in "$@"; do
+    case "$octet" in
+      ""|*[!0-9]*|0[0-9]*|????*) return 1 ;;
+    esac
+    [ "$octet" -le 255 ] || return 1
+  done
+  return 0
+}
+
 if [ -f "$CERT" ]; then
   echo "tls-proxy: using the certificate already in $CERT_DIR"
 elif [ "$SELF_SIGN" != "1" ]; then
@@ -89,7 +108,13 @@ else
   # localhost and the loopback IPs are always in the SAN: the published port is reached as
   # https://localhost:<port> regardless of what TLS_SERVER_NAME is set to.
   san="DNS:localhost,IP:127.0.0.1,IP:0:0:0:0:0:0:0:1"
-  [ "$SERVER_NAME" = "localhost" ] || san="DNS:$SERVER_NAME,$san"
+  if [ "$SERVER_NAME" != "localhost" ] && [ "$SERVER_NAME" != "127.0.0.1" ]; then
+    if is_ipv4 "$SERVER_NAME"; then
+      san="IP:$SERVER_NAME,$san"
+    else
+      san="DNS:$SERVER_NAME,$san"
+    fi
+  fi
   # 825 days: the longest lifetime Safari and Chrome still accept for a leaf certificate.
   openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
     -subj "/CN=$SERVER_NAME" -addext "subjectAltName=$san" \
